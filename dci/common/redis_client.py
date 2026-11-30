@@ -297,6 +297,11 @@ class RedisClient:
             stats["entities_synced"] += entities_synced
             stats["errors"] += db_errors
 
+            if db_errors:
+                raise RuntimeError(
+                    f"Failed to update {db_errors} authentication timestamp(s)"
+                )
+
             # Commit all database changes (point of no return)
             session.commit()
             logger.info(

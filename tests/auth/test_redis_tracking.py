@@ -314,6 +314,38 @@ def test_sync_dirty_auth_keys_preserves_failed_sync(session, client_user1, redis
     redis_clean._client.delete(failed_set_name)
 
 
+def test_sync_dirty_auth_keys_rolls_back_on_update_errors(
+    session, client_user1, redis_clean
+):
+    """Test that reported update errors prevent commit and preserve data"""
+    user_response = client_user1.get("/api/v1/identity")
+    assert user_response.status_code == 200
+    user_id = user_response.data["identity"]["id"]
+
+    with patch.object(
+        redis_clean,
+        "_update_database_auth_timestamps",
+        return_value=(0, 1),
+    ), patch.object(session, "commit") as commit, patch.object(
+        session, "rollback", wraps=session.rollback
+    ) as rollback:
+        stats = redis_clean.sync_dirty_auth_keys(session)
+
+    commit.assert_not_called()
+    rollback.assert_called_once_with()
+    assert stats["entities_synced"] == 0
+    assert stats["errors"] > 0
+
+    failed_sets = redis_clean._client.keys("sync_last_auth_keys:failed:*")
+    assert len(failed_sets) == 1
+    failed_set_name = failed_sets[0]
+    assert redis_clean._client.smembers(failed_set_name) == {
+        f"last_auth:user:{user_id}"
+    }
+
+    redis_clean._client.delete(failed_set_name)
+
+
 def test_fetch_auth_updates_from_redis(redis_clean):
     """Test _fetch_auth_updates_from_redis method"""
     # Create test data in Redis
