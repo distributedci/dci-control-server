@@ -20,6 +20,7 @@ import time
 import uuid
 
 import redis
+from sqlalchemy import update
 
 logger = logging.getLogger(__name__)
 
@@ -217,8 +218,11 @@ class RedisClient:
             logger.info(f"Updating {len(updates)} {entity_type} records in database")
 
             try:
-                # Bulk update using bulk_update_mappings
-                session.bulk_update_mappings(model, updates)
+                # ORM Bulk update by Primary Key, preserving current values in the database for updated_at and etag
+                session.execute(
+                    update(model).values(updated_at=model.updated_at, etag=model.etag),
+                    updates,
+                )
                 entities_synced += len(updates)
                 logger.info(
                     f"Successfully updated {len(updates)} {entity_type} records"
