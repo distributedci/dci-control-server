@@ -41,6 +41,16 @@ QUEUE_FILES_CREATED = "files_created"
 QUEUE_COMPONENTS_CREATED = "components_created"
 QUEUE_COMPONENTS_UPDATED = "components_updated"
 
+# Bounds how long a publish blocks while the broker is unreachable. Publishing
+# happens inside request handling, so this is deliberately short: roughly 30s
+# worst case (0 + 2 + 4 + 6 + 8 + 10) rather than kombu's more generous default.
+AMQP_RETRY_POLICY = {
+    "interval_start": 0,
+    "interval_step": 2,
+    "interval_max": 10,
+    "max_retries": 5,
+}
+
 QUEUE_NAMES_ROUTING_KEYS = [
     {"name": QUEUE_JOBS_CREATED_ANALYTICS, "routing_key": RK_JOBS_CREATED},
     {"name": QUEUE_JOBS_UPDATED_ANALYTICS, "routing_key": RK_JOBS_UPDATED},
@@ -74,8 +84,20 @@ class KombuProducer:
                 exchange=self._dci_exchange,
                 routing_key=routing_key,
                 headers={"routing_key": routing_key},
+                # Without retry, a broker restart leaves this producer holding a
+                # dead channel: every later publish raises and the process never
+                # recovers until it is itself restarted. retry=True routes the
+                # publish through kombu's Connection.ensure(), which revives the
+                # connection and re-binds the cached producer to a new channel.
+                retry=True,
+                retry_policy=AMQP_RETRY_POLICY,
+                # redeclare the exchange after a reconnect
+                declare=[self._dci_exchange],
             )
         except (OSError, socket.gaierror, Exception) as e:
+            # Drop the cached producer so the next publish builds a fresh
+            # channel, rather than retrying forever against a dead one.
+            self._producer = None
             _msg = self._error_mail(str(e))
             notifications.send_alert_mail(
                 subject="RabbitMQ transport error",
