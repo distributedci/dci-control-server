@@ -283,6 +283,9 @@ class Remoteci(dci_declarative.Mixin, Base):
     public = sa.Column("public", sa.BOOLEAN, default=False)
     state = sa.Column("state", STATES, default="active")
     last_auth_at = sa.Column(sa.DateTime(), nullable=True)
+    last_secret_rotation_at = sa.Column(
+        sa.DateTime(), nullable=False, default=time.get_utc_now
+    )
     users = sa_orm.relationship(
         "User", secondary=USER_REMOTECIS, back_populates="remotecis"
     )
@@ -347,6 +350,9 @@ class Feeder(dci_declarative.Mixin, Base):
     )
     state = sa.Column("state", STATES, default="active")
     last_auth_at = sa.Column(sa.DateTime(), nullable=True)
+    last_secret_rotation_at = sa.Column(
+        sa.DateTime(), nullable=False, default=time.get_utc_now
+    )
     team = sa_orm.relationship("Team", back_populates="feeders")
 
 

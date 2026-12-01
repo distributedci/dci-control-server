@@ -945,3 +945,80 @@ def test_nrt_change_team_id_of_remoteci(
     r = hmac_client_team1.get("/api/v1/identity").data
     assert team1_remoteci["team_id"] in r["identity"]["teams"].keys()
     assert team2_remoteci["team_id"] not in r["identity"]["teams"].keys()
+
+
+def test_remoteci_last_secret_rotation_at_initial_value(client_user1, team1_id):
+    r = client_user1.post(
+        "/api/v1/remotecis", data={"name": "rci-rotation-init", "team_id": team1_id}
+    )
+    assert r.status_code == 201
+    assert "last_secret_rotation_at" in r.data["remoteci"]
+    assert (
+        r.data["remoteci"]["last_secret_rotation_at"]
+        == r.data["remoteci"]["created_at"]
+    )
+
+
+def test_remoteci_last_secret_rotation_at_exposed_in_get_and_list(
+    client_user1, team1_id
+):
+    created = client_user1.post(
+        "/api/v1/remotecis", data={"name": "rci-rotation-expose", "team_id": team1_id}
+    ).data["remoteci"]
+    fetched = client_user1.get(f"/api/v1/remotecis/{created['id']}").data["remoteci"]
+    assert fetched["last_secret_rotation_at"] == created["last_secret_rotation_at"]
+    listed = client_user1.get("/api/v1/remotecis?where=id:%s" % created["id"]).data[
+        "remotecis"
+    ][0]
+    assert listed["last_secret_rotation_at"] == created["last_secret_rotation_at"]
+
+
+def test_remoteci_last_secret_rotation_at_advances_on_rotation(client_user1, team1_id):
+    created = client_user1.post(
+        "/api/v1/remotecis", data={"name": "rci-rotation-advance", "team_id": team1_id}
+    ).data["remoteci"]
+    original = created["last_secret_rotation_at"]
+    rotated = client_user1.put(
+        f"/api/v1/remotecis/{created['id']}/api_secret",
+        headers={"If-match": created["etag"]},
+    ).data["remoteci"]
+    assert rotated["last_secret_rotation_at"] != original
+    assert rotated["last_secret_rotation_at"] is not None
+    # second rotation advances again
+    second = client_user1.put(
+        f"/api/v1/remotecis/{created['id']}/api_secret",
+        headers={"If-match": rotated["etag"]},
+    ).data["remoteci"]
+    assert second["last_secret_rotation_at"] != rotated["last_secret_rotation_at"]
+
+
+def test_remoteci_last_secret_rotation_at_unchanged_on_ordinary_update(
+    client_user1, team1_id
+):
+    created = client_user1.post(
+        "/api/v1/remotecis", data={"name": "rci-rotation-ordinary", "team_id": team1_id}
+    ).data["remoteci"]
+    original = created["last_secret_rotation_at"]
+    updated = client_user1.put(
+        f"/api/v1/remotecis/{created['id']}",
+        data={"name": "rci-rotation-ordinary-renamed"},
+        headers={"If-match": created["etag"]},
+    ).data["remoteci"]
+    assert updated["last_secret_rotation_at"] == original
+
+
+def test_remoteci_last_secret_rotation_at_unauthorized_does_not_change(
+    client_user1, client_admin, team2_id
+):
+    # admin owns this remoteci, user1 is not in team2
+    created = client_admin.post(
+        "/api/v1/remotecis", data={"name": "rci-rotation-unauth", "team_id": team2_id}
+    ).data["remoteci"]
+    original = created["last_secret_rotation_at"]
+    res = client_user1.put(
+        f"/api/v1/remotecis/{created['id']}/api_secret",
+        headers={"If-match": created["etag"]},
+    )
+    assert res.status_code == 401
+    fetched = client_admin.get(f"/api/v1/remotecis/{created['id']}").data["remoteci"]
+    assert fetched["last_secret_rotation_at"] == original
