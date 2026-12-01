@@ -325,7 +325,7 @@ def test_sync_dirty_auth_keys_rolls_back_on_update_errors(
     with patch.object(
         redis_clean,
         "_update_database_auth_timestamps",
-        return_value=(0, 1),
+        return_value=(1, 1),
     ), patch.object(session, "commit") as commit, patch.object(
         session, "rollback", wraps=session.rollback
     ) as rollback:

@@ -294,7 +294,6 @@ class RedisClient:
             entities_synced, db_errors = self._update_database_auth_timestamps(
                 session, updates_by_type
             )
-            stats["entities_synced"] += entities_synced
             stats["errors"] += db_errors
 
             if db_errors:
@@ -304,6 +303,7 @@ class RedisClient:
 
             # Commit all database changes (point of no return)
             session.commit()
+            stats["entities_synced"] += entities_synced
             logger.info(
                 f"Database committed: {stats['entities_synced']} entities updated, "
                 f"{stats['errors']} errors"
