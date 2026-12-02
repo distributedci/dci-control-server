@@ -18,6 +18,8 @@ from dci.common import utils
 from dci.common import time
 from dci.db import declarative as dci_declarative
 
+from uuid import uuid4
+
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql as pg
 from sqlalchemy.orm import DeclarativeBase
@@ -292,6 +294,66 @@ class Remoteci(dci_declarative.Mixin, Base):
         if "api_secret" not in ignore_columns:
             ignore_columns.append("api_secret")
         return super(Remoteci, self).serialize(ignore_columns=ignore_columns)
+
+
+class EventPermission(dci_declarative.Mixin, Base):
+    __tablename__ = "event_permissions"
+    __table_args__ = (
+        sa.Index(
+            "event_permissions_remoteci_id_event_key",
+            "remoteci_id",
+            "event",
+            unique=True,
+            postgresql_where=sa.text("state != 'archived'"),
+        ),
+    )
+
+    id = sa.Column(pg.UUID(as_uuid=True), primary_key=True, default=utils.gen_uuid)
+    remoteci_id = sa.Column(
+        pg.UUID(as_uuid=True),
+        sa.ForeignKey("remotecis.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    event = sa.Column(sa.String(255), nullable=False)
+    created_at = sa.Column(sa.DateTime(), default=time.get_utc_now, nullable=False)
+    updated_at = sa.Column(
+        sa.DateTime(),
+        onupdate=time.get_utc_now,
+        default=time.get_utc_now,
+        nullable=False,
+    )
+    state = sa.Column(STATES, default="active", nullable=False)
+
+
+class GithubRepository(dci_declarative.Mixin, Base):
+    __tablename__ = "github_repositories"
+    __table_args__ = (
+        sa.CheckConstraint("repository_id > 0", name="github_repositories_positive_id"),
+        sa.CheckConstraint(
+            "length(secret) > 0", name="github_repositories_nonempty_secret"
+        ),
+        sa.Index(
+            "github_repositories_repository_id_key",
+            "repository_id",
+            unique=True,
+            postgresql_where=sa.text("state != 'archived'"),
+        ),
+    )
+
+    id = sa.Column(pg.UUID(as_uuid=True), primary_key=True, default=uuid4)
+    repository_id = sa.Column(sa.BigInteger(), nullable=False)
+    secret = sa.Column(sa.Text(), nullable=False)
+    created_at = sa.Column(sa.DateTime(), default=time.get_utc_now, nullable=False)
+    updated_at = sa.Column(
+        sa.DateTime(),
+        onupdate=time.get_utc_now,
+        default=time.get_utc_now,
+        nullable=False,
+    )
+    state = sa.Column(STATES, default="active", nullable=False)
+
+    def serialize(self, ignore_columns=None):
+        return super().serialize(ignore_columns=[*(ignore_columns or []), "secret"])
 
 
 class Product(dci_declarative.Mixin, Base):

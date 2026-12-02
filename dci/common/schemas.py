@@ -736,3 +736,49 @@ update_pipeline_schema = {
     "type": "object",
     "properties": update_pipeline_properties,
 }
+
+
+_event_permission_event = {**Properties.non_empty_string, "maxLength": 255}
+
+create_event_permission_schema = {
+    "type": "object",
+    "properties": {
+        "remoteci_id": Properties.uuid,
+        "event": _event_permission_event,
+        "state": Properties.enum(RESOURCE_STATES),
+    },
+    "required": ["remoteci_id", "event"],
+    "additionalProperties": False,
+}
+
+update_event_permission_schema = {
+    "type": "object",
+    "properties": {"event": _event_permission_event},
+    "additionalProperties": False,
+}
+
+
+github_repository_id = {
+    **Properties.positive_integer,
+    "maximum": 2**63 - 1,
+}
+
+create_github_repository_schema = {
+    "type": "object",
+    "properties": {
+        "repository_id": github_repository_id,
+        "secret": Properties.non_empty_string,
+        "state": Properties.enum(RESOURCE_STATES),
+    },
+    "required": ["repository_id", "secret"],
+    "additionalProperties": False,
+}
+
+update_github_repository_schema = {
+    "type": "object",
+    "properties": {
+        "secret": Properties.non_empty_string,
+        "state": Properties.enum(RESOURCE_STATES),
+    },
+    "additionalProperties": False,
+}

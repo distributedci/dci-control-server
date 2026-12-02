@@ -79,6 +79,12 @@ def create_components(user):
 
     flask.g.messaging.publish_components_created({"component_id": c["id"]})
 
+    component = base.get_resource_orm(models2.Component, c["id"])
+    flask.g.messaging.publish_events(
+        {"component": component.serialize()},
+        f"topic.{component.topic_id}.component.created",
+    )
+
     return flask.Response(
         json.dumps({"component": c}),
         201,
