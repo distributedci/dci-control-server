@@ -32,6 +32,7 @@ from dci.common.schemas import (
 )
 from dci.common import signature
 from dci.common import utils
+from dci.common.time import get_utc_now
 
 from dci.db import models2
 from dci.db import declarative
@@ -53,6 +54,7 @@ def create_feeders(user):
             # model, but we don't return values from the database :(
             "api_secret": signature.gen_secret(),
             "data": values.get("data", {}),
+            "last_secret_rotation_at": values["created_at"],
         }
     )
 
@@ -163,7 +165,13 @@ def put_api_secret_feeder(user, feeder_id):
     if not user.is_in_team(feeder.team_id):
         raise dci_exc.Unauthorized()
 
-    base.update_resource_orm(feeder, {"api_secret": signature.gen_secret()})
+    base.update_resource_orm(
+        feeder,
+        {
+            "api_secret": signature.gen_secret(),
+            "last_secret_rotation_at": get_utc_now(),
+        },
+    )
 
     feeder = base.get_resource_orm(models2.Feeder, feeder_id)
     return flask.Response(

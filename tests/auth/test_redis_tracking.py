@@ -314,6 +314,38 @@ def test_sync_dirty_auth_keys_preserves_failed_sync(session, client_user1, redis
     redis_clean._client.delete(failed_set_name)
 
 
+def test_sync_dirty_auth_keys_rolls_back_on_update_errors(
+    session, client_user1, redis_clean
+):
+    """Test that reported update errors prevent commit and preserve data"""
+    user_response = client_user1.get("/api/v1/identity")
+    assert user_response.status_code == 200
+    user_id = user_response.data["identity"]["id"]
+
+    with patch.object(
+        redis_clean,
+        "_update_database_auth_timestamps",
+        return_value=(1, 1),
+    ), patch.object(session, "commit") as commit, patch.object(
+        session, "rollback", wraps=session.rollback
+    ) as rollback:
+        stats = redis_clean.sync_dirty_auth_keys(session)
+
+    commit.assert_not_called()
+    rollback.assert_called_once_with()
+    assert stats["entities_synced"] == 0
+    assert stats["errors"] > 0
+
+    failed_sets = redis_clean._client.keys("sync_last_auth_keys:failed:*")
+    assert len(failed_sets) == 1
+    failed_set_name = failed_sets[0]
+    assert redis_clean._client.smembers(failed_set_name) == {
+        f"last_auth:user:{user_id}"
+    }
+
+    redis_clean._client.delete(failed_set_name)
+
+
 def test_fetch_auth_updates_from_redis(redis_clean):
     """Test _fetch_auth_updates_from_redis method"""
     # Create test data in Redis
@@ -486,3 +518,83 @@ def test_cardinality_check(redis_clean):
 
     # Clean up
     redis_clean._client.delete("dirty_last_auth_keys")
+
+
+def test_nrt_update_database_keeps_updated_at_and_etag(
+    session, admin, team1_remoteci, redis_clean
+):
+    """Test _update_database_auth_timestamps method
+    Verify that it doesn not touch `updated_at` and `etag` values
+    """
+    # Get the actual database objects
+    admin_id = admin["id"]
+    remoteci_id = team1_remoteci["id"]
+
+    user_obj = session.query(models2.User).filter(models2.User.id == admin_id).first()
+    remoteci_obj = (
+        session.query(models2.Remoteci)
+        .filter(models2.Remoteci.id == remoteci_id)
+        .first()
+    )
+
+    # Verify initial state
+    assert user_obj.last_auth_at is None, "last_auth_at should be None"
+    assert user_obj.updated_at is not None, "updated_at should have a value"
+    assert user_obj.etag is not None, "etag should have a value"
+    initial_user_updated_at = user_obj.updated_at
+    initial_user_etag = user_obj.etag
+    assert remoteci_obj.last_auth_at is None, "last_auth_at should be None"
+    assert remoteci_obj.updated_at is not None, "updated_at should have a value"
+    assert remoteci_obj.etag is not None, "etag should have a value"
+    initial_remoteci_updated_at = remoteci_obj.updated_at
+    initial_remoteci_etag = remoteci_obj.etag
+
+    print(f"User {user_obj.etag} - RemoteCI: {remoteci_obj.etag}")
+    # Prepare updates - use naive UTC datetime to match database convention
+    test_datetime = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+
+    updates_by_type = {
+        "user": [{"id": admin_id, "last_auth_at": test_datetime}],
+        "remoteci": [{"id": remoteci_id, "last_auth_at": test_datetime}],
+        "feeder": [],
+    }
+
+    # Update database
+    entities_synced, error_count = redis_clean._update_database_auth_timestamps(
+        session, updates_by_type
+    )
+
+    # Commit the changes
+    session.commit()
+
+    # Verify results
+    assert entities_synced == 2
+    assert error_count == 0
+
+    # Refresh from database
+    session.expire_all()
+    user = session.query(models2.User).filter(models2.User.id == admin_id).first()
+    remoteci = (
+        session.query(models2.Remoteci)
+        .filter(models2.Remoteci.id == remoteci_id)
+        .first()
+    )
+
+    # Verify timestamps were updated
+    assert user.last_auth_at is not None, "user's last_auth_at should now have a value"
+    assert (
+        user.updated_at == initial_user_updated_at
+    ), "user's updated_at should be the same as before"
+    assert user.etag == initial_user_etag, "user's etag should be the same as before"
+    assert (
+        remoteci.last_auth_at is not None
+    ), "remoteci's last_auth_at should now have a value"
+    assert (
+        remoteci.updated_at == initial_remoteci_updated_at
+    ), "remoteci's updated_at should be the same as before"
+    assert (
+        remoteci.etag == initial_remoteci_etag
+    ), "remoteci's etag should be the same as before"
+    # Compare timestamps (allowing small difference due to microseconds)
+    assert abs((user.last_auth_at - test_datetime).total_seconds()) < 1
+    assert abs((remoteci.last_auth_at - test_datetime).total_seconds()) < 1

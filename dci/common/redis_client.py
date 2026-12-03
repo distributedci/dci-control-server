@@ -20,6 +20,7 @@ import time
 import uuid
 
 import redis
+from sqlalchemy import update
 
 logger = logging.getLogger(__name__)
 
@@ -217,8 +218,11 @@ class RedisClient:
             logger.info(f"Updating {len(updates)} {entity_type} records in database")
 
             try:
-                # Bulk update using bulk_update_mappings
-                session.bulk_update_mappings(model, updates)
+                # ORM Bulk update by Primary Key, preserving current values in the database for updated_at and etag
+                session.execute(
+                    update(model).values(updated_at=model.updated_at, etag=model.etag),
+                    updates,
+                )
                 entities_synced += len(updates)
                 logger.info(
                     f"Successfully updated {len(updates)} {entity_type} records"
@@ -290,11 +294,16 @@ class RedisClient:
             entities_synced, db_errors = self._update_database_auth_timestamps(
                 session, updates_by_type
             )
-            stats["entities_synced"] += entities_synced
             stats["errors"] += db_errors
+
+            if db_errors:
+                raise RuntimeError(
+                    f"Failed to update {db_errors} authentication timestamp(s)"
+                )
 
             # Commit all database changes (point of no return)
             session.commit()
+            stats["entities_synced"] += entities_synced
             logger.info(
                 f"Database committed: {stats['entities_synced']} entities updated, "
                 f"{stats['errors']} errors"

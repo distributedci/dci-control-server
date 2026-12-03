@@ -36,6 +36,7 @@ from dci.common.schemas import (
 
 from dci.common import signature
 from dci.common import utils
+from dci.common.time import get_utc_now
 from dci.db import declarative as d
 from dci.db import models2
 
@@ -55,6 +56,7 @@ def create_remotecis(user):
             # model, but we don't return values from the database :(
             "api_secret": api_secret,
             "data": values.get("data", {}),
+            "last_secret_rotation_at": values["created_at"],
         }
     )
 
@@ -283,7 +285,10 @@ def put_api_secret_remoteci(user, remoteci_id):
         raise dci_exc.Unauthorized()
 
     api_secret = signature.gen_secret()
-    base.update_resource_orm(remoteci, {"api_secret": api_secret})
+    base.update_resource_orm(
+        remoteci,
+        {"api_secret": api_secret, "last_secret_rotation_at": get_utc_now()},
+    )
 
     remoteci = base.get_resource_orm(models2.Remoteci, remoteci_id)
     remoteci = remoteci.serialize()

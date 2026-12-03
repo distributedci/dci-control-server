@@ -206,3 +206,82 @@ def test_success_ensure_put_api_secret_is_not_leaked(client_admin, team_admin_fe
 
     assert res.status_code == 200
     assert "api_secret" not in res.data["feeder"]
+
+
+def test_feeder_last_secret_rotation_at_initial_value(client_admin, team_admin_id):
+    r = client_admin.post(
+        "/api/v1/feeders",
+        data={"name": "feeder-rotation-init", "team_id": team_admin_id},
+    )
+    assert r.status_code == 201
+    assert "last_secret_rotation_at" in r.data["feeder"]
+    assert r.data["feeder"]["last_secret_rotation_at"] == r.data["feeder"]["created_at"]
+
+
+def test_feeder_last_secret_rotation_at_exposed_in_get_and_list(
+    client_admin, team_admin_id
+):
+    created = client_admin.post(
+        "/api/v1/feeders",
+        data={"name": "feeder-rotation-expose", "team_id": team_admin_id},
+    ).data["feeder"]
+    fetched = client_admin.get(f"/api/v1/feeders/{created['id']}").data["feeder"]
+    assert fetched["last_secret_rotation_at"] == created["last_secret_rotation_at"]
+    listed = client_admin.get("/api/v1/feeders?where=id:%s" % created["id"]).data[
+        "feeders"
+    ][0]
+    assert listed["last_secret_rotation_at"] == created["last_secret_rotation_at"]
+
+
+def test_feeder_last_secret_rotation_at_advances_on_rotation(
+    client_admin, team_admin_id
+):
+    created = client_admin.post(
+        "/api/v1/feeders",
+        data={"name": "feeder-rotation-advance", "team_id": team_admin_id},
+    ).data["feeder"]
+    original = created["last_secret_rotation_at"]
+    rotated = client_admin.put(
+        f"/api/v1/feeders/{created['id']}/api_secret",
+        headers={"If-match": created["etag"]},
+    ).data["feeder"]
+    assert rotated["last_secret_rotation_at"] != original
+    assert rotated["last_secret_rotation_at"] is not None
+    second = client_admin.put(
+        f"/api/v1/feeders/{created['id']}/api_secret",
+        headers={"If-match": rotated["etag"]},
+    ).data["feeder"]
+    assert second["last_secret_rotation_at"] != rotated["last_secret_rotation_at"]
+
+
+def test_feeder_last_secret_rotation_at_unchanged_on_ordinary_update(
+    client_admin, team_admin_id
+):
+    created = client_admin.post(
+        "/api/v1/feeders",
+        data={"name": "feeder-rotation-ordinary", "team_id": team_admin_id},
+    ).data["feeder"]
+    original = created["last_secret_rotation_at"]
+    updated = client_admin.put(
+        f"/api/v1/feeders/{created['id']}",
+        data={"name": "feeder-rotation-ordinary-renamed"},
+        headers={"If-match": created["etag"]},
+    ).data["feeder"]
+    assert updated["last_secret_rotation_at"] == original
+
+
+def test_feeder_last_secret_rotation_at_unauthorized_does_not_change(
+    client_user1, client_admin, team_admin_id
+):
+    created = client_admin.post(
+        "/api/v1/feeders",
+        data={"name": "feeder-rotation-unauth", "team_id": team_admin_id},
+    ).data["feeder"]
+    original = created["last_secret_rotation_at"]
+    res = client_user1.put(
+        f"/api/v1/feeders/{created['id']}/api_secret",
+        headers={"If-match": created["etag"]},
+    )
+    assert res.status_code == 401
+    fetched = client_admin.get(f"/api/v1/feeders/{created['id']}").data["feeder"]
+    assert fetched["last_secret_rotation_at"] == original
