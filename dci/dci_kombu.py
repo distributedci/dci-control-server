@@ -15,8 +15,9 @@
 # under the License.
 
 import kombu
-import socket
+from collections import deque
 from datetime import datetime, timezone
+from uuid import uuid4
 from dci import dci_config
 from dci.common import notifications
 
@@ -25,7 +26,8 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-DCI_EXCHANGE = "dci.exchange"
+DCI_WORKERS_EXCHANGE = "dci.workers"
+DCI_EVENTS_EXCHANGE = "dci.events"
 RK_JOBS_CREATED = "dci.jobs.created"
 RK_JOBS_UPDATED = "dci.jobs.updated"
 RK_JOBS_FINISHED = "dci.jobs.finished"
@@ -52,11 +54,104 @@ QUEUE_NAMES_ROUTING_KEYS = [
 ]
 
 
+class KombuEventsConsumer:
+    def __init__(self, remoteci_id, event_patterns):
+        self._connection = kombu.Connection(dci_config.CONFIG["AMQP_BROKER_URL"])
+        self._queue_name = f"{remoteci_id}.{uuid4()}.queue"
+        self._event_patterns = frozenset(event_patterns)
+        self._channel = None
+        self._exchange = None
+        self._queue = None
+        self._consumer = None
+        self._messages = deque()
+        self._closed = False
+
+    def open(self):
+        try:
+            self._connection.connect()
+            self._channel = self._connection.channel()
+            self._exchange = kombu.Exchange(
+                DCI_EVENTS_EXCHANGE, type="topic", no_declare=True
+            )
+            self._queue = kombu.Queue(
+                self._queue_name,
+                bindings=[
+                    kombu.binding(self._exchange, routing_key=pattern)
+                    for pattern in self._event_patterns
+                ],
+                durable=False,
+                exclusive=True,
+                auto_delete=True,
+                channel=self._channel,
+            )
+            self._queue.declare()
+            self._consumer = kombu.Consumer(
+                self._channel,
+                queues=[self._queue],
+                callbacks=[self._on_message],
+                accept=["json"],
+                no_ack=True,
+                auto_declare=False,
+                on_decode_error=self._on_decode_error,
+            )
+            self._queue = self._consumer.queues[0]
+            self._consumer.consume()
+        except BaseException:
+            self.close()
+            raise
+
+    def update_bindings(self, event_patterns):
+        event_patterns = frozenset(event_patterns)
+        if event_patterns == self._event_patterns:
+            return
+        for pattern in event_patterns - self._event_patterns:
+            self._queue.bind_to(self._exchange, routing_key=pattern)
+        for pattern in self._event_patterns - event_patterns:
+            self._queue.unbind_from(self._exchange, routing_key=pattern)
+        self._event_patterns = event_patterns
+
+    def _on_message(self, payload, message):
+        if not isinstance(payload, dict):
+            logger.warning("Ignoring malformed event message: expected a JSON object")
+            return
+        self._messages.append((payload, message.delivery_info["routing_key"]))
+
+    def _on_decode_error(self, message, error):
+        logger.warning("Ignoring malformed event message: %s", error)
+
+    def receive(self, timeout):
+        if not self._messages:
+            self._connection.drain_events(timeout=timeout)
+        if self._messages:
+            return self._messages.popleft()
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self._consumer is not None:
+                self._consumer.cancel()
+        except Exception:
+            logger.exception("Error while canceling the events consumer")
+        try:
+            if self._channel is not None:
+                self._channel.close()
+        except Exception:
+            logger.exception("Error while closing the events channel")
+        try:
+            self._connection.release()
+        except Exception:
+            logger.exception("Error while closing the events connection")
+        self._messages.clear()
+
+
 class KombuProducer:
     def __init__(self):
         super(KombuProducer, self).__init__()
         self._connection = kombu.Connection(dci_config.CONFIG["AMQP_BROKER_URL"])
-        self._dci_exchange = kombu.Exchange(DCI_EXCHANGE, type="topic")
+        self._dci_workers_exchange = kombu.Exchange(DCI_WORKERS_EXCHANGE, type="topic")
+        self._events_exchange = kombu.Exchange(DCI_EVENTS_EXCHANGE, type="topic")
         self._producer = None
 
     def _get_producer(self):
@@ -65,23 +160,51 @@ class KombuProducer:
             self._producer = kombu.Producer(channel=channel, serializer="json")
         return self._producer
 
-    def _publish(self, message, routing_key):
+    def _publish(self, message, routing_key, exchange, raise_on_error=False):
         try:
             message["timestamp"] = datetime.now(timezone.utc).isoformat()
             logger.info(f"Publishing message: {message} to routing key: {routing_key}")
             return self._get_producer().publish(
                 message,
-                exchange=self._dci_exchange,
+                exchange=exchange,
                 routing_key=routing_key,
                 headers={"routing_key": routing_key},
             )
-        except (OSError, socket.gaierror, Exception) as e:
+        except Exception as e:
             _msg = self._error_mail(str(e))
             notifications.send_alert_mail(
                 subject="RabbitMQ transport error",
                 message=_msg,
             )
             logger.exception("error while trying to publish a message.")
+            if raise_on_error:
+                raise
+
+    def publish_events(self, message, routing_key, raise_on_error=False):
+        return self._publish(
+            message, routing_key, self._events_exchange, raise_on_error=raise_on_error
+        )
+
+    def _publish_on_workers(self, message, routing_key):
+        return self._publish(message, routing_key, self._dci_workers_exchange)
+
+    def publish_jobs_created(self, message):
+        self._publish_on_workers(message, RK_JOBS_CREATED)
+
+    def publish_jobs_updated(self, message):
+        self._publish_on_workers(message, RK_JOBS_UPDATED)
+
+    def publish_jobs_finished(self, message):
+        self._publish_on_workers(message, RK_JOBS_FINISHED)
+
+    def publish_files_created(self, message):
+        self._publish_on_workers(message, RK_FILES_CREATED)
+
+    def publish_components_created(self, message):
+        self._publish_on_workers(message, RK_COMPONENTS_CREATED)
+
+    def publish_components_updated(self, message):
+        self._publish_on_workers(message, RK_COMPONENTS_UPDATED)
 
     def _error_mail(self, exc):
 
@@ -93,21 +216,3 @@ Exception traceback:
 {exc}
 
 """
-
-    def publish_jobs_created(self, message):
-        self._publish(message, RK_JOBS_CREATED)
-
-    def publish_jobs_updated(self, message):
-        self._publish(message, RK_JOBS_UPDATED)
-
-    def publish_jobs_finished(self, message):
-        self._publish(message, RK_JOBS_FINISHED)
-
-    def publish_files_created(self, message):
-        self._publish(message, RK_FILES_CREATED)
-
-    def publish_components_created(self, message):
-        self._publish(message, RK_COMPONENTS_CREATED)
-
-    def publish_components_updated(self, message):
-        self._publish(message, RK_COMPONENTS_UPDATED)

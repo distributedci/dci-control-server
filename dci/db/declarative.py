@@ -81,9 +81,9 @@ def handle_pagination(query, args):
     return query
 
 
-def handle_args(query, model_object, args):
+def handle_args(query, model_object, args, excluded_columns=()):
+    columns = set(model_object.__mapper__.columns.keys()) - set(excluded_columns)
     if args.get("sort"):
-        columns = model_object.__mapper__.columns.keys()
         for s in args.get("sort"):
             asc = True
             if s.startswith("-"):
@@ -102,7 +102,6 @@ def handle_args(query, model_object, args):
         query = query.order_by(getattr(model_object, "created_at").desc())
     where = args.get("where")
     if where:
-        columns = model_object.__mapper__.columns.keys()
         for w in where:
             try:
                 name, value = w.split(":", 1)
@@ -116,6 +115,8 @@ def handle_args(query, model_object, args):
                     },
                 )
 
+            if name in excluded_columns:
+                raise dci_exc.DCIException("Invalid where field")
             if name not in columns:
                 raise dci_exc.DCIException(
                     'Invalid where key: "%s"' % w,
@@ -153,6 +154,8 @@ def handle_args(query, model_object, args):
             parsed_query = query_dsl.parse(args.get("query"))
             query = query_dsl.build(query, parsed_query, model_object)
         except pp.ParseException as pe:
+            if excluded_columns:
+                raise dci_exc.DCIException("Invalid query") from None
             raise dci_exc.DCIException("error while parsing the query %s" % str(pe))
     if args.get("created_after"):
         query = query.filter(

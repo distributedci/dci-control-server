@@ -22,7 +22,7 @@ import flask
 from sqlalchemy import sql, select, func
 
 
-def is_teams_associated_to_product(team_ids, product_id):
+def is_teams_associated_to_product(team_ids, product_id, session=None):
     q_get_product_team = (
         select(func.count())
         .select_from(models2.JOIN_PRODUCTS_TEAMS)
@@ -33,11 +33,12 @@ def is_teams_associated_to_product(team_ids, product_id):
             )
         )
     )
-    result = flask.g.db_conn.execute(q_get_product_team)
+    executor = session if session is not None else flask.g.db_conn
+    result = executor.execute(q_get_product_team)
     return result.scalar() > 0
 
 
-def has_access_to_topic(user, topic):
+def has_access_to_topic(user, topic, session=None):
     """If the topic has it's export_control set to True then all the teams
     associated to the product can access to the topic's resources. If the
     export control is False check if user's teams has pre release access.
@@ -46,16 +47,26 @@ def has_access_to_topic(user, topic):
     :param topic:
     :return: True if has_access_to_topic, False otherwise
     """
-    product = base.get_resource_orm(models2.Product, topic.product_id)
+    if session is None:
+        product = base.get_resource_orm(models2.Product, topic.product_id)
+    else:
+        product = session.execute(
+            select(models2.Product).where(
+                models2.Product.id == topic.product_id,
+                models2.Product.state != "archived",
+            )
+        ).scalar_one_or_none()
+        if product is None:
+            return False
     has_access_to_the_product = is_teams_associated_to_product(
-        user.teams_ids, product.id
+        user.teams_ids, product.id, session=session
     )
     if topic.export_control is True:
         return has_access_to_the_product
     return has_access_to_the_product and user.has_pre_release_access()
 
 
-def verify_access_to_topic(user, topic):
+def verify_access_to_topic(user, topic, session=None):
     """Verify that the user can access to a topic, raise an unauthorized
     exception if not."""
     if (
@@ -63,7 +74,7 @@ def verify_access_to_topic(user, topic):
         and user.is_not_read_only_user()
         and user.is_not_epm()
         and user.is_not_feeder()
-        and not has_access_to_topic(user, topic)
+        and not has_access_to_topic(user, topic, session=session)
     ):
         raise dci_exc.Unauthorized()
 

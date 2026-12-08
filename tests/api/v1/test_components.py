@@ -24,6 +24,7 @@ from dci import dci_config
 from dci.api.v1 import components
 from dci.stores import files_utils
 from dci.common import exceptions as dci_exc
+from dci.db import models2
 
 
 @mock.patch("dci.app.dci_kombu.KombuProducer")
@@ -43,6 +44,46 @@ def test_create_components_active(mock_kp, client_admin, rhel_80_topic_id):
     assert gc["component"]["name"] == "pname"
     assert gc["component"]["state"] == "active"
     mock_kp.publish_components_created.assert_called()
+
+
+@pytest.mark.parametrize("private", [False, True])
+@mock.patch("dci.app.dci_kombu.KombuProducer")
+def test_create_component_publishes_complete_committed_event(
+    mock_kp, client_admin, rhel_80_topic_id, team1_id, session, private
+):
+    producer = mock_kp.return_value
+    data = {"name": "SSE component", "type": "compose", "topic_id": rhel_80_topic_id}
+    if private:
+        data["team_id"] = team1_id
+
+    def check_publication(message, routing_key):
+        snapshot = message["component"]
+        component = session.get(models2.Component, uuid.UUID(snapshot["id"]))
+        assert component is not None
+        assert snapshot == component.serialize()
+        assert set(models2.Component.__table__.columns.keys()) <= snapshot.keys()
+        assert snapshot["team_id"] == (team1_id if private else None)
+        assert routing_key == f"topic.{rhel_80_topic_id}.component.created"
+
+    producer.publish_events.side_effect = check_publication
+    response = client_admin.post("/api/v1/components", data=data)
+    assert response.status_code == 201
+    producer.publish_events.assert_called_once()
+    producer.publish_components_created.assert_called_once_with(
+        {"component_id": response.data["component"]["id"]}
+    )
+
+
+@mock.patch("dci.app.dci_kombu.KombuProducer")
+def test_failed_component_creation_does_not_publish_event(
+    mock_kp, client_admin, rhel_80_topic_id
+):
+    data = {"name": "SSE component", "type": "compose", "topic_id": rhel_80_topic_id}
+    assert client_admin.post("/api/v1/components", data=data).status_code == 201
+    mock_kp.return_value.reset_mock()
+    assert client_admin.post("/api/v1/components", data=data).status_code == 409
+    mock_kp.return_value.publish_events.assert_not_called()
+    mock_kp.return_value.publish_components_created.assert_not_called()
 
 
 @mock.patch("dci.app.dci_kombu.KombuProducer")
