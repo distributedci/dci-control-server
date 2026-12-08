@@ -25,6 +25,7 @@ from dci.common import exceptions
 from dci.common import utils
 from dci.common import vulnerability_scans
 from dci.common.redis_client import RedisClient
+from dci.converters import CertificationIdConverter
 from dci import dci_kombu
 from dci.db import models2
 from dci import dci_config
@@ -44,6 +45,7 @@ class DciControlServer(flask.Flask):
         super(DciControlServer, self).__init__(__name__)
         self.config.update(dci_config.CONFIG)
         self.url_map.strict_slashes = False
+        self.url_map.converters["certification_id"] = CertificationIdConverter
         self.engine = dci_config.get_engine(self.config["SQLALCHEMY_DATABASE_URI"])
         self.store = dci_config.get_store()
         self.redis_client = RedisClient(self.config.get("DCI_REDIS_URL"))
