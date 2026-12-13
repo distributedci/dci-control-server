@@ -100,9 +100,12 @@ You can use the comparison functions `gt` (greater than), `ge` (greater or equal
 
 ```jsonl
 {"event":"heartbeat","timestamp":"2026-12-13T12:00:00+00:00","data":{}}
+{"event":"topic.<topic-id>.component.created","timestamp":"2026-12-13T12:00:01+00:00","data":{"component":{"id":"<component-id>","topic_id":"<topic-id>"}}}
 ```
 
-Each line contains an event name, a UTC timestamp and a data object. A heartbeat is
+The component payload above is abbreviated. Component events contain the
+complete representation returned at creation. Event names come from the
+RabbitMQ routing key. A heartbeat is
 sent immediately and every 15 seconds, including during continuous traffic.
 `Cache-Control: no-cache` and `X-Accel-Buffering: no` disable intermediary buffering.
 
@@ -115,18 +118,43 @@ curl -N --aws-sigv4 "aws:amz:us-east-1:api" \
 ```
 
 Each connection owns an independent, temporary RabbitMQ queue and receives its
-own copy of matching messages. Queues initially have no event bindings, so
-authenticated clients receive only heartbeats. The
+own copy of matching messages. Active event permissions determine the bindings;
+without them, only heartbeats are sent. Permissions are reloaded every 15 seconds.
+Already routed messages remain deliverable after a permission is removed. The
 client must reconnect if the stream closes. Events are neither stored for replay
 nor deduplicated.
 
 For production sizing, each open stream holds an HTTP connection, a RabbitMQ
-connection, a channel and an exclusive queue, even without event bindings.
+connection, a channel and an exclusive queue, even without active permissions.
 For N simultaneous streams, budget N additional broker connections and queues;
 matching events are copied to every subscribed queue, increasing broker memory
 and network usage. The API imposes no limit on streams per remoteci. Set
 concurrent connection limits at the reverse proxy for the expected load, and
 monitor open connections, queue counts and queued messages on RabbitMQ.
+
+### Event permissions
+
+Only admins and EPM can access `/api/v1/event_permissions`:
+
+| Method | Path suffix | Body / response |
+| --- | --- | --- |
+| POST | collection | Require `remoteci_id`, `event`; optional `state`; return `201` |
+| GET | collection | Return `event_permissions` and `_meta.count`, excluding archived rows |
+| GET | `/<permission_id>` | Return `event_permission` |
+| PUT | `/<permission_id>` | Accept only `event`; return `event_permission` |
+| DELETE | `/<permission_id>` | Archive the permission; return `204` |
+
+Resource responses include `id`, `remoteci_id`, `event`, `created_at`, `updated_at`
+and `state`. The list supports the usual pagination, sorting and filters. These
+resources use neither ETag nor If-Match. Missing or archived resources return
+`404`; constraint conflicts return `409`.
+
+`event` must contain 1–255 UTF-8 bytes and is kept unchanged. RabbitMQ topic
+patterns use `*` for one dot-separated segment and `#` for zero or more segments.
+Examples: `topic.<topic-id>.component.*`, `topic.#`,
+`github.distributedci.example.#`. Only active permissions authorize delivery.
+Granting a pattern authorizes all matching events; no additional component or
+topic permission check is performed by the stream.
 
 ### Vulnerability scans
 

@@ -71,7 +71,9 @@ consumers (including analytics) to `dci.workers`. Both application entrypoints
 stop with a nonzero exit code if RabbitMQ initialization fails. Removal of the
 old `dci.exchange` is a separate operation, after its users have switched.
 
-The initial `/api/v1/events` endpoint emits heartbeats without event bindings.
+Grant active event patterns through `/api/v1/event_permissions`. Component
+creation events use `topic.<topic-id>.component.created`. Permissions are
+refreshed every 15 seconds while each stream remains open.
 
 See the [NDJSON stream documentation](docs/API.md#event-stream) for the
 authenticated endpoint, examples using `curl -N` and production sizing.

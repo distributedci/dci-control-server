@@ -101,6 +101,16 @@ class KombuEventsConsumer:
             self.close()
             raise
 
+    def update_bindings(self, event_patterns):
+        event_patterns = frozenset(event_patterns)
+        if event_patterns == self._event_patterns:
+            return
+        for pattern in event_patterns - self._event_patterns:
+            self._queue.bind_to(self._exchange, routing_key=pattern)
+        for pattern in self._event_patterns - event_patterns:
+            self._queue.unbind_from(self._exchange, routing_key=pattern)
+        self._event_patterns = event_patterns
+
     def _on_message(self, message):
         if message.content_type != "application/json":
             logger.warning("Ignoring event message with unsupported content type")

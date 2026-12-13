@@ -297,6 +297,35 @@ class Remoteci(dci_declarative.Mixin, Base):
         return super(Remoteci, self).serialize(ignore_columns=ignore_columns)
 
 
+class EventPermission(dci_declarative.Mixin, Base):
+    __tablename__ = "event_permissions"
+    __table_args__ = (
+        sa.Index(
+            "event_permissions_remoteci_id_event_key",
+            "remoteci_id",
+            "event",
+            unique=True,
+            postgresql_where=sa.text("state != 'archived'"),
+        ),
+    )
+
+    id = sa.Column(pg.UUID(as_uuid=True), primary_key=True, default=utils.gen_uuid)
+    remoteci_id = sa.Column(
+        pg.UUID(as_uuid=True),
+        sa.ForeignKey("remotecis.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    event = sa.Column(sa.String(255), nullable=False)
+    created_at = sa.Column(sa.DateTime(), default=time.get_utc_now, nullable=False)
+    updated_at = sa.Column(
+        sa.DateTime(),
+        onupdate=time.get_utc_now,
+        default=time.get_utc_now,
+        nullable=False,
+    )
+    state = sa.Column(STATES, default="active", nullable=False)
+
+
 class Product(dci_declarative.Mixin, Base):
     __tablename__ = "products"
 

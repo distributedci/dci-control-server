@@ -21,10 +21,14 @@ from datetime import datetime, timezone
 from time import monotonic
 
 import flask
+from sqlalchemy import select
+from sqlalchemy.orm import sessionmaker
 
 from dci import dci_kombu, decorators
 from dci.api.v1 import api
 from dci.common import exceptions as dci_exc
+from dci.common.messaging import is_valid_routing_key
+from dci.db import models2
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +49,29 @@ def _format_event(event, message):
     )
 
 
-def _events_stream(consumer):
+def _load_event_patterns(session, remoteci_id):
+    patterns = (
+        session.execute(
+            select(models2.EventPermission.event).where(
+                models2.EventPermission.remoteci_id == remoteci_id,
+                models2.EventPermission.state == "active",
+            )
+        )
+        .scalars()
+        .all()
+    )
+    valid_patterns = []
+    for pattern in patterns:
+        if is_valid_routing_key(pattern):
+            valid_patterns.append(pattern)
+        else:
+            logger.warning(
+                "Ignoring invalid event permission for remoteci %s", remoteci_id
+            )
+    return valid_patterns
+
+
+def _events_stream(consumer, remoteci_id, session_factory):
     try:
         next_heartbeat = monotonic() + HEARTBEAT_INTERVAL
         received = None
@@ -53,6 +79,9 @@ def _events_stream(consumer):
         while True:
             now = monotonic()
             if now >= next_heartbeat:
+                with session_factory() as session:
+                    event_patterns = _load_event_patterns(session, remoteci_id)
+                consumer.update_bindings(event_patterns)
                 next_heartbeat = monotonic() + HEARTBEAT_INTERVAL
                 yield _format_event("heartbeat", {})
                 continue
@@ -86,14 +115,16 @@ def get_events(identity):
         raise dci_exc.Unauthorized()
 
     try:
-        consumer = dci_kombu.KombuEventsConsumer(identity.id, [])
+        session_factory = sessionmaker(bind=flask.g.session.get_bind())
+        event_patterns = _load_event_patterns(flask.g.session, identity.id)
+        consumer = dci_kombu.KombuEventsConsumer(identity.id, event_patterns)
         consumer.open()
     except Exception:
         logger.exception("Unable to initialize the events stream")
         raise dci_exc.DCIException("Events service unavailable", status_code=503)
 
     response = flask.Response(
-        _events_stream(consumer),
+        _events_stream(consumer, identity.id, session_factory),
         mimetype="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

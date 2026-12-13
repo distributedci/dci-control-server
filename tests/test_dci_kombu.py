@@ -16,6 +16,7 @@
 
 from pathlib import Path
 import runpy
+import socket
 from uuid import UUID, uuid4
 
 from freezegun import freeze_time
@@ -298,6 +299,261 @@ def test_non_object_json_messages_are_ignored(
         )
         assert consumer.receive(timeout=0.1) is None
         assert "expected a JSON object" in caplog.text
+    finally:
+        consumer.close()
+
+
+@pytest.mark.parametrize(
+    "patterns,expected",
+    [
+        ([], set()),
+        (["topic.one.component.created"], {"topic.one.component.created"}),
+        (
+            ["topic.one.component.*"],
+            {"topic.one.component.created", "topic.one.component.updated"},
+        ),
+        (
+            ["topic.*.component.created"],
+            {"topic.one.component.created", "topic.two.component.created"},
+        ),
+        (
+            ["topic.#"],
+            {
+                "topic.one.component.created",
+                "topic.one.component.updated",
+                "topic.two.component.created",
+                "topic.one.job.created",
+            },
+        ),
+        (
+            ["topic.one.component.*", "topic.*.component.created"],
+            {
+                "topic.one.component.created",
+                "topic.one.component.updated",
+                "topic.two.component.created",
+            },
+        ),
+    ],
+)
+def test_events_consumer_routes_only_permission_patterns(
+    broker, producer, init_rabbitmq, patterns, expected
+):
+    init_rabbitmq()
+    consumer = dci_kombu.KombuEventsConsumer(str(uuid4()), patterns)
+    routing_keys = [
+        "topic.one.component.created",
+        "topic.one.component.updated",
+        "topic.two.component.created",
+        "topic.one.job.created",
+        "other.one.component.created",
+    ]
+    try:
+        consumer.open()
+        for routing_key in routing_keys:
+            producer.publish_events({"key": routing_key}, routing_key)
+        received = []
+        for _ in expected:
+            payload, routing_key = consumer.receive(timeout=0.1)
+            assert payload["key"] == routing_key
+            received.append(routing_key)
+        assert set(received) == expected
+        assert len(received) == len(expected)
+        assert consumer._consumer.queues[0].get(no_ack=True) is None
+        if not patterns:
+            assert not consumer._consumer.queues[0].bindings
+            assert not consumer._consumer.queues[0].exchange.name
+    finally:
+        consumer.close()
+
+
+def test_consumers_for_different_remotecis_have_independent_permissions(
+    broker, producer, init_rabbitmq
+):
+    init_rabbitmq()
+    consumers = [
+        dci_kombu.KombuEventsConsumer(str(uuid4()), [f"topic.{topic}.component.*"])
+        for topic in ("one", "two")
+    ]
+    try:
+        for consumer in consumers:
+            consumer.open()
+        for topic in ("one", "two"):
+            producer.publish_events(
+                {"topic": topic}, f"topic.{topic}.component.created"
+            )
+        for consumer, topic in zip(consumers, ("one", "two")):
+            payload, routing_key = consumer.receive(timeout=0.1)
+            assert payload["topic"] == topic
+            assert routing_key == f"topic.{topic}.component.created"
+            assert consumer._consumer.queues[0].get(no_ack=True) is None
+    finally:
+        for consumer in consumers:
+            consumer.close()
+
+
+def test_consumer_copies_patterns_and_uses_delivery_routing_key(
+    broker, producer, init_rabbitmq
+):
+    init_rabbitmq()
+    patterns = ["topic.one.component.created"]
+    consumer = dci_kombu.KombuEventsConsumer(str(uuid4()), patterns)
+    patterns.append("topic.two.component.created")
+    try:
+        consumer.open()
+        producer._get_producer().publish(
+            {"snapshot": True},
+            exchange=producer._events_exchange,
+            routing_key="topic.one.component.created",
+            headers={"routing_key": "misleading.header"},
+        )
+        assert consumer.receive(timeout=0.1) == (
+            {"snapshot": True},
+            "topic.one.component.created",
+        )
+        producer.publish_events({}, "topic.two.component.created")
+        with pytest.raises(socket.timeout):
+            consumer.receive(timeout=0.01)
+    finally:
+        consumer.close()
+
+
+@pytest.mark.parametrize("change", ["created", "updated", "archived"])
+def test_permission_bindings_update_without_reconnecting(
+    broker, producer, init_rabbitmq, change
+):
+    init_rabbitmq()
+    old_key = "topic.old.component.created"
+    new_key = "topic.new.component.created"
+    patterns = [] if change == "created" else [old_key]
+    remoteci_id = str(uuid4())
+    first = dci_kombu.KombuEventsConsumer(remoteci_id, patterns)
+    second = dci_kombu.KombuEventsConsumer(remoteci_id, patterns)
+    try:
+        first.open()
+        second.open()
+        queue = first._consumer.queues[0]
+        patterns[:] = [] if change == "archived" else [new_key]
+        with mock.patch.object(first._connection, "connect") as connect:
+            first.update_bindings(patterns)
+        connect.assert_not_called()
+        assert first._consumer.queues[0] is queue
+        for key in (old_key, new_key):
+            producer.publish_events({"key": key}, key)
+        expected_keys = (
+            None if change == "archived" else new_key,
+            None if change == "created" else old_key,
+        )
+        for consumer, expected in zip((first, second), expected_keys):
+            if expected:
+                payload, routing_key = consumer.receive(timeout=0.1)
+                assert routing_key == expected
+                assert payload["key"] == expected
+            else:
+                with pytest.raises(socket.timeout):
+                    consumer.receive(timeout=0.01)
+            assert consumer._consumer.queues[0].get(no_ack=True) is None
+    finally:
+        first.close()
+        second.close()
+
+
+def test_unchanged_permissions_do_not_change_bindings(broker, init_rabbitmq):
+    init_rabbitmq()
+    patterns = ["topic.one.#", "topic.*.component.created"]
+    consumer = dci_kombu.KombuEventsConsumer(str(uuid4()), patterns)
+    try:
+        consumer.open()
+        with mock.patch.object(
+            consumer._channel, "queue_bind"
+        ) as bind, mock.patch.object(consumer._channel, "queue_unbind") as unbind:
+            consumer.update_bindings(list(reversed(patterns)) + patterns)
+        bind.assert_not_called()
+        unbind.assert_not_called()
+    finally:
+        consumer.close()
+
+
+def test_new_bindings_are_added_before_old_bindings_are_removed(
+    broker, producer, init_rabbitmq
+):
+    init_rabbitmq()
+    consumer = dci_kombu.KombuEventsConsumer(
+        str(uuid4()), ["topic.#", "topic.one.component.*"]
+    )
+    try:
+        consumer.open()
+        queue = consumer._consumer.queues[0]
+        operations = mock.Mock()
+        with mock.patch.object(
+            queue, "bind_to", wraps=queue.bind_to
+        ) as bind, mock.patch.object(
+            queue, "unbind_from", wraps=queue.unbind_from
+        ) as unbind:
+            operations.attach_mock(bind, "bind")
+            operations.attach_mock(unbind, "unbind")
+            consumer.update_bindings(
+                ["topic.one.component.*", "topic.*.component.created"]
+            )
+        assert operations.mock_calls == [
+            mock.call.bind(consumer._exchange, routing_key="topic.*.component.created"),
+            mock.call.unbind(consumer._exchange, routing_key="topic.#"),
+        ]
+        assert consumer._event_patterns == {
+            "topic.one.component.*",
+            "topic.*.component.created",
+        }
+        keys = [
+            "topic.one.component.created",
+            "topic.one.component.updated",
+            "topic.two.component.created",
+        ]
+        for key in keys + ["topic.two.job.created"]:
+            producer.publish_events({"key": key}, key)
+        received = [consumer.receive(timeout=0.1)[1] for _ in keys]
+        assert sorted(received) == sorted(keys)
+        assert queue.get(no_ack=True) is None
+    finally:
+        consumer.close()
+
+
+def test_removing_bindings_preserves_already_routed_messages(
+    broker, producer, init_rabbitmq
+):
+    init_rabbitmq()
+    key = "topic.one.component.created"
+    consumer = dci_kombu.KombuEventsConsumer(str(uuid4()), [key])
+    try:
+        consumer.open()
+        producer.publish_events({"location": "buffer"}, key)
+        consumer._connection.drain_events(timeout=0.1)
+        assert len(consumer._messages) == 1
+        producer.publish_events({"location": "queue"}, key)
+
+        consumer.update_bindings([])
+
+        assert consumer.receive(timeout=0.1)[0]["location"] == "buffer"
+        assert consumer.receive(timeout=0.1)[0]["location"] == "queue"
+        producer.publish_events({"location": "after revocation"}, key)
+        with pytest.raises(socket.timeout):
+            consumer.receive(timeout=0.01)
+        assert not consumer._event_patterns
+    finally:
+        consumer.close()
+
+
+def test_adding_bindings_does_not_replay_earlier_events(
+    broker, producer, init_rabbitmq
+):
+    init_rabbitmq()
+    key = "topic.one.component.created"
+    consumer = dci_kombu.KombuEventsConsumer(str(uuid4()), [])
+    try:
+        consumer.open()
+        producer.publish_events({"before": True}, key)
+        consumer.update_bindings(["topic.one.component.*"])
+        producer.publish_events({"before": False}, key)
+        assert consumer.receive(timeout=0.1)[0]["before"] is False
+        assert consumer._consumer.queues[0].get(no_ack=True) is None
     finally:
         consumer.close()
 
