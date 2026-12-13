@@ -62,6 +62,20 @@ The REST API is available for any type of objects. You can browse the database o
 
 See [API doc](docs/API.md) for details.
 
+## Deploying event streaming
+
+Apply the database migrations with `python3 bin/dci-dbsync` before deploying
+the updated API. Then run `python3 bin/dci-rabbitmq-init` to declare `dci.workers`,
+`dci.events` and the worker queue bindings before switching producers and external
+consumers (including analytics) to `dci.workers`. Both application entrypoints
+stop with a nonzero exit code if RabbitMQ initialization fails. Removal of the
+old `dci.exchange` is a separate operation, after its users have switched.
+
+The initial `/api/v1/events` endpoint emits heartbeats without event bindings.
+
+See the [NDJSON stream documentation](docs/API.md#event-stream) for the
+authenticated endpoint, examples using `curl -N` and production sizing.
+
 ## License
 
 Apache 2.0

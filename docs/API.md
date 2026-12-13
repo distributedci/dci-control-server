@@ -93,6 +93,41 @@ You can use the comparison functions `gt` (greater than), `ge` (greater or equal
 
 `null(<field>)` to lookup resources with a `field` having a `NULL` value.
 
+### Event stream
+
+`GET /api/v1/events` is reserved for authenticated remotecis. It returns
+`application/x-ndjson`, with one JSON object and one newline per message:
+
+```jsonl
+{"event":"heartbeat","timestamp":"2026-12-13T12:00:00+00:00","data":{}}
+```
+
+Each line contains an event name, a UTC timestamp and a data object. A heartbeat is
+sent immediately and every 15 seconds, including during continuous traffic.
+`Cache-Control: no-cache` and `X-Accel-Buffering: no` disable intermediary buffering.
+
+Use `curl -N` to disable curl's output buffering:
+
+```sh
+curl -N --aws-sigv4 "aws:amz:us-east-1:api" \
+  --user "${DCI_CLIENT_ID}:${DCI_API_SECRET}" \
+  "${DCI_CS_URL}/api/v1/events"
+```
+
+Each connection owns an independent, temporary RabbitMQ queue and receives its
+own copy of matching messages. Queues initially have no event bindings, so
+authenticated clients receive only heartbeats. The
+client must reconnect if the stream closes. Events are neither stored for replay
+nor deduplicated.
+
+For production sizing, each open stream holds an HTTP connection, a RabbitMQ
+connection, a channel and an exclusive queue, even without event bindings.
+For N simultaneous streams, budget N additional broker connections and queues;
+matching events are copied to every subscribed queue, increasing broker memory
+and network usage. The API imposes no limit on streams per remoteci. Set
+concurrent connection limits at the reverse proxy for the expected load, and
+monitor open connections, queue counts and queued messages on RabbitMQ.
+
 ### Vulnerability scans
 
 Vulnerability scans are scoped by a certification identifier. Let `C` be

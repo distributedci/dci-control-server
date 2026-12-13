@@ -196,7 +196,7 @@ if __name__ == "__main__":
     setup_logging()
     session_factory = get_session_factory()
 
-    exchange = Exchange(dci_kombu.DCI_EXCHANGE, type="topic")
+    exchange = Exchange(dci_kombu.DCI_WORKERS_EXCHANGE, type="topic")
     queue_jobs_finished = Queue(
         dci_kombu.QUEUE_JOBS_FINISHED, exchange, routing_key=dci_kombu.RK_JOBS_FINISHED
     )
@@ -211,7 +211,7 @@ if __name__ == "__main__":
         routing_key=dci_kombu.RK_COMPONENTS_UPDATED,
     )
 
-    logging.info("exchange: dci.exchange, type: topic")
+    logging.info("exchange: %s, type: topic", dci_kombu.DCI_WORKERS_EXCHANGE)
     logging.info(
         f"queue: {dci_kombu.QUEUE_JOBS_FINISHED}, routing_key: {dci_kombu.RK_JOBS_FINISHED}"
     )

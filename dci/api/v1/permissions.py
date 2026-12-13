@@ -33,7 +33,7 @@ def is_teams_associated_to_product(team_ids, product_id):
             )
         )
     )
-    result = flask.g.db_conn.execute(q_get_product_team)
+    result = flask.g.session.execute(q_get_product_team)
     return result.scalar() > 0
 
 

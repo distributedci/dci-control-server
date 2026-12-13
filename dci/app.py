@@ -130,37 +130,37 @@ def create_app(param=None):
         flask.g.team_redhat_id = dci_app.team_redhat_id
         flask.g.team_epm_id = dci_app.team_epm_id
         flask.g.messaging = dci_kombu.KombuProducer()
+        flask.g.engine = dci_app.engine
 
         for i in range(5):
+            session = sessionmaker(bind=dci_app.engine)()
             try:
-                flask.g.engine = dci_app.engine
-                flask.g.db_conn = dci_app.engine.connect()
-                flask.g.session = sessionmaker(bind=dci_app.engine)()
+                session.connection()
+                flask.g.session = session
                 break
             except Exception:
+                session.close()
                 logging.warning(
-                    "failed to connect to the database, " "will retry in 1 second..."
+                    "Failed to connect to the database (attempt %s/5)", i + 1
                 )
-                time.sleep(1)
-                pass
+                if i < 4:
+                    time.sleep(1)
+        else:
+            raise exceptions.DCIException(
+                "Database service unavailable", status_code=503
+            )
         flask.g.store = dci_app.store
         flask.g.redis_client = dci_app.redis_client
 
     @dci_app.teardown_request
     def teardown_request(_):
-        try:
-            flask.g.session.close()
-        except Exception:
-            logging.warning(
-                "There's been an arror while calling session.close() in teardown_request."
-            )
-
-        try:
-            flask.g.db_conn.close()
-        except Exception:
-            logging.warning(
-                "There's been an error while calling db_conn.close() in teardown_request."
-            )
+        for resource_name in ("session", "messaging"):
+            resource = flask.g.pop(resource_name, None)
+            if resource is not None:
+                try:
+                    resource.close()
+                except Exception:
+                    logger.exception("Error while closing request %s", resource_name)
 
     # Registering REST error handler
     dci_app.register_error_handler(exceptions.DCIException, handle_api_exception)

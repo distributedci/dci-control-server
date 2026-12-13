@@ -14,6 +14,22 @@
 # License for the specific language governing permissions and limitations
 # under the License.
 
+import os
+from urllib.parse import parse_qsl, urlencode
+
+from redis.connection import parse_url
+
+from dci import settings as application_settings
+
+# Keep test authentication records away from the development sync daemon.
+_redis_address, _, _redis_options = application_settings.DCI_REDIS_URL.partition("?")
+_redis_database = parse_url(application_settings.DCI_REDIS_URL).get("db", 0)
+_redis_query = dict(parse_qsl(_redis_options))
+_redis_query["db"] = 15 if _redis_database != 15 else 14
+DCI_REDIS_URL = os.getenv(
+    "DCI_TEST_REDIS_URL", f"{_redis_address}?{urlencode(_redis_query)}"
+)
+
 DEBUG = False
 
 LOG_FILE = "/dev/null"
