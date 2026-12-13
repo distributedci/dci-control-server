@@ -43,6 +43,7 @@ QUEUE_JOBS_FINISHED_ANALYTICS = "jobs_finished_analytics"
 QUEUE_FILES_CREATED = "files_created"
 QUEUE_COMPONENTS_CREATED = "components_created"
 QUEUE_COMPONENTS_UPDATED = "components_updated"
+PUBLISH_CONFIRM_TIMEOUT = 5
 
 QUEUE_NAMES_ROUTING_KEYS = [
     {"name": QUEUE_JOBS_CREATED_ANALYTICS, "routing_key": RK_JOBS_CREATED},
@@ -162,15 +163,35 @@ class KombuProducer:
         self._dci_workers_exchange = kombu.Exchange(DCI_WORKERS_EXCHANGE, type="topic")
         self._events_exchange = kombu.Exchange(DCI_EVENTS_EXCHANGE, type="topic")
         self._producer = None
+        self._confirmed_connection = None
+        self._confirmed_producer = None
         self._closed = False
 
-    def _get_producer(self):
+    def _get_producer(self, confirm=False):
+        if confirm:
+            if self._confirmed_connection is None:
+                self._confirmed_connection = kombu.Connection(
+                    dci_config.CONFIG["AMQP_BROKER_URL"],
+                    connect_timeout=PUBLISH_CONFIRM_TIMEOUT,
+                    transport_options={
+                        "confirm_publish": True,
+                        "read_timeout": PUBLISH_CONFIRM_TIMEOUT,
+                        "write_timeout": PUBLISH_CONFIRM_TIMEOUT,
+                    },
+                )
+            if self._confirmed_producer is None:
+                self._confirmed_producer = kombu.Producer(
+                    channel=self._confirmed_connection.channel(), serializer="json"
+                )
+            return self._confirmed_producer
         if not self._producer:
             channel = self._connection.channel()
             self._producer = kombu.Producer(channel=channel, serializer="json")
         return self._producer
 
-    def _publish(self, message, routing_key, exchange):
+    def _publish(
+        self, message, routing_key, exchange, raise_on_error=False, confirm=False
+    ):
         try:
             message["timestamp"] = datetime.now(timezone.utc).isoformat()
             if exchange is self._events_exchange:
@@ -179,11 +200,18 @@ class KombuProducer:
                 logger.info(
                     "Publishing message: %s to routing key: %s", message, routing_key
                 )
-            return self._get_producer().publish(
+            options = {}
+            if confirm:
+                options = {
+                    "confirm_timeout": PUBLISH_CONFIRM_TIMEOUT,
+                    "timeout": PUBLISH_CONFIRM_TIMEOUT,
+                }
+            return self._get_producer(confirm=confirm).publish(
                 message,
                 exchange=exchange,
                 routing_key=routing_key,
                 headers={"routing_key": routing_key},
+                **options,
             )
         except Exception as e:
             _msg = self._error_mail(str(e))
@@ -192,18 +220,28 @@ class KombuProducer:
                 message=_msg,
             )
             logger.exception("error while trying to publish a message.")
+            if raise_on_error:
+                raise
 
-    def publish_events(self, message, routing_key):
-        return self._publish(message, routing_key, self._events_exchange)
+    def publish_events(self, message, routing_key, raise_on_error=False, confirm=False):
+        return self._publish(
+            message,
+            routing_key,
+            self._events_exchange,
+            raise_on_error=raise_on_error,
+            confirm=confirm,
+        )
 
     def close(self):
         if self._closed:
             return
         self._closed = True
-        try:
-            self._connection.release()
-        except Exception:
-            logger.exception("Error while closing a producer connection")
+        for connection in (self._connection, self._confirmed_connection):
+            if connection is not None:
+                try:
+                    connection.release()
+                except Exception:
+                    logger.exception("Error while closing a producer connection")
 
     def _publish_on_workers(self, message, routing_key):
         return self._publish(message, routing_key, self._dci_workers_exchange)

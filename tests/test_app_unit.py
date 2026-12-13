@@ -14,10 +14,10 @@ from dci.identity import Identity
 
 
 @pytest.fixture
-def lifecycle_app(monkeypatch):
+def lifecycle_app(monkeypatch, engine):
     app = flask.Flask(__name__)
     app.testing = True
-    app.engine = sa.create_engine("sqlite://", poolclass=sa.pool.QueuePool)
+    app.engine = engine
     app.team_admin_id, app.team_redhat_id, app.team_epm_id = range(3)
     app.store = app.redis_client = None
     monkeypatch.setattr(application, "DciControlServer", lambda: app)
@@ -33,8 +33,7 @@ def lifecycle_app(monkeypatch):
         assert flask.g.session.connection() is flask.g.session.connection()
         return "ok"
 
-    yield app
-    app.engine.dispose()
+    return app
 
 
 def test_request_uses_and_releases_one_sql_connection(lifecycle_app, monkeypatch):

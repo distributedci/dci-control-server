@@ -42,6 +42,7 @@ import dci.api.v1.event_permissions  # noqa
 import dci.api.v1.events  # noqa
 import dci.api.v1.feeders  # noqa
 import dci.api.v1.files  # noqa
+import dci.api.v1.github_webhooks  # noqa
 import dci.api.v1.identity  # noqa
 import dci.api.v1.jobs  # noqa
 import dci.api.v1.jobstates  # noqa

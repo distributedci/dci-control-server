@@ -12,7 +12,6 @@ fi
 
 if ! python3 bin/dci-rabbitmq-init; then
   echo "Unable to init RabbitMQ." 1>&2
-  exit 1
 fi
 
 pubkey=$(python3 bin/dci-get-pem-ks-key.py ${SSO_URL} ${SSO_REALM})

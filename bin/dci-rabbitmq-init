@@ -40,9 +40,7 @@ def main():
 
     try:
         with kombu.Connection(amqp_url) as conn:
-            workers_exchange = kombu.Exchange(
-                dci_kombu.DCI_WORKERS_EXCHANGE, type="topic"
-            )
+            workers_exchange = kombu.Exchange(dci_kombu.DCI_WORKERS_EXCHANGE, type="topic")
             conn.connect()
             logger.info("Connected !")
             for q in dci_kombu.QUEUE_NAMES_ROUTING_KEYS:

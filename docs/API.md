@@ -101,11 +101,12 @@ You can use the comparison functions `gt` (greater than), `ge` (greater or equal
 ```jsonl
 {"event":"heartbeat","timestamp":"2026-12-13T12:00:00+00:00","data":{}}
 {"event":"topic.<topic-id>.component.created","timestamp":"2026-12-13T12:00:01+00:00","data":{"component":{"id":"<component-id>","topic_id":"<topic-id>"}}}
+{"event":"github.distributedci.example.pull_request","timestamp":"2026-12-13T12:00:02+00:00","data":{"github":{"event":"pull_request","delivery_id":"<delivery-id>","payload":{"action":"opened"}}}}
 ```
 
-The component payload above is abbreviated. Component events contain the
-complete representation returned at creation. Event names come from the
-RabbitMQ routing key. A heartbeat is
+The component and GitHub payloads above are abbreviated. Component events contain
+the complete representation returned at creation; GitHub events contain the full
+webhook payload. Event names come from the RabbitMQ routing key. A heartbeat is
 sent immediately and every 15 seconds, including during continuous traffic.
 `Cache-Control: no-cache` and `X-Accel-Buffering: no` disable intermediary buffering.
 
@@ -122,7 +123,7 @@ own copy of matching messages. Active event permissions determine the bindings;
 without them, only heartbeats are sent. Permissions are reloaded every 15 seconds.
 Already routed messages remain deliverable after a permission is removed. The
 client must reconnect if the stream closes. Events are neither stored for replay
-nor deduplicated.
+nor deduplicated; publisher confirmations do not guarantee unique client delivery.
 
 For production sizing, each open stream holds an HTTP connection, a RabbitMQ
 connection, a channel and an exclusive queue, even without active permissions.
@@ -155,6 +156,44 @@ Examples: `topic.<topic-id>.component.*`, `topic.#`,
 `github.distributedci.example.#`. Only active permissions authorize delivery.
 Granting a pattern authorizes all matching events; no additional component or
 topic permission check is performed by the stream.
+
+### GitHub webhooks
+
+`POST /api/v1/github/webhooks` receives JSON without DCI authentication. Register
+the repository first, then configure GitHub with this URL, `application/json`, and
+the same secret. The endpoint requires `repository.id`,
+`repository.full_name` (`owner/repository`), and the `X-GitHub-Event`,
+`X-GitHub-Delivery`, `X-Hub-Signature-256` headers. The signature is HMAC SHA-256
+over the raw request body. Only active, registered repositories are accepted.
+
+All current event types, including `ping`, are supported; event names contain
+lowercase letters, digits and underscores. Routing keys are
+`github.<owner>.<repository>.<event>` and must fit in 255 UTF-8 bytes. Names retain
+their received case and dots. Personal repository owners are handled identically
+to organizations. The GitHub action stays in the payload.
+
+Success returns `204` after RabbitMQ confirms publication, with a confirmation
+timeout of five seconds. SQL errors, broker errors, rejections and confirmation
+timeouts return `503`. Invalid signatures or unknown/inactive repositories return
+`401`, malformed metadata returns `400`, and non-JSON content returns `415`.
+Repeated deliveries are published again; their GitHub delivery ID is forwarded.
+
+Only admins and EPM can manage `/api/v1/github/webhooks/repositories`:
+
+| Method | Path suffix | Body / response |
+| --- | --- | --- |
+| POST | collection | Require positive BIGINT `repository_id`, nonempty `secret`; optional `state`; return `201` |
+| GET | collection | Return `github_repositories` and `_meta.count` |
+| GET | `/<id>` | Return `github_repository` |
+| PUT | `/<id>` | Accept only `secret` and `state`; return `github_repository` |
+| DELETE | `/<id>` | Archive the repository; return `204` |
+
+The default state is `active`; `inactive` and `archived` are also supported.
+Non-archived repository IDs are unique (`409` on conflict). Missing or archived
+resources return `404`. Lists exclude archived rows and support pagination,
+sorting and public-field filters. Secrets never appear in responses and cannot
+be used in `sort`, `where`, or `query`. These resources use neither ETag nor
+If-Match. Registering a repository does not create event permissions.
 
 ### Vulnerability scans
 

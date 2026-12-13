@@ -20,6 +20,7 @@ import socket
 from uuid import UUID, uuid4
 
 from freezegun import freeze_time
+from amqp.exceptions import MessageNacked, NotFound
 import kombu
 from kombu.transport import memory, virtual
 import mock
@@ -120,6 +121,25 @@ def test_publish_events_alerts_on_transport_errors(producer, failure_stage, capl
     assert send_alert.call_args.kwargs["subject"] == "RabbitMQ transport error"
     assert "RabbitMQ unavailable" in send_alert.call_args.kwargs["message"]
     assert any(record.exc_info for record in caplog.records)
+
+
+@pytest.mark.parametrize("failure_stage", ["connection", "publication"])
+def test_publish_events_can_raise_after_alerting(producer, failure_stage):
+    error = OSError("RabbitMQ unavailable")
+    if failure_stage == "connection":
+        target, method = producer._connection, "channel"
+    else:
+        producer._producer = mock.Mock()
+        target, method = producer._producer, "publish"
+    with mock.patch.object(target, method, side_effect=error), mock.patch.object(
+        dci_kombu.notifications, "send_alert_mail"
+    ) as alert:
+        with pytest.raises(OSError) as caught:
+            producer.publish_events(
+                {}, "github.distributedci.example.push", raise_on_error=True
+            )
+    assert caught.value is error
+    alert.assert_called_once()
 
 
 def test_init_reports_exchange_declaration_failure(broker, init_rabbitmq):
@@ -610,6 +630,74 @@ def test_invalid_content_is_skipped_without_breaking_consumer(
         consumer.close()
 
 
+def test_confirmed_publications_use_separate_connection_and_bounded_wait(producer):
+    ordinary = producer._get_producer()
+    with mock.patch.object(kombu, "Connection") as connection, mock.patch.object(
+        kombu, "Producer"
+    ) as confirmed:
+        result = producer.publish_events(
+            {"github": {}}, "github.owner.repo.push", confirm=True, raise_on_error=True
+        )
+        assert result is confirmed.return_value.publish.return_value
+        connection.assert_called_once_with(
+            "memory://",
+            connect_timeout=5,
+            transport_options={
+                "confirm_publish": True,
+                "read_timeout": 5,
+                "write_timeout": 5,
+            },
+        )
+        confirmed.assert_called_once_with(
+            channel=connection.return_value.channel.return_value, serializer="json"
+        )
+        options = confirmed.return_value.publish.call_args.kwargs
+        assert options["confirm_timeout"] == 5
+        assert options["timeout"] == 5
+        assert options["exchange"] is producer._events_exchange
+        producer.publish_events({}, "github.owner.repo.push", confirm=True)
+        connection.assert_called_once()
+    with mock.patch.object(ordinary, "publish") as publish:
+        producer.publish_jobs_created({"job_id": "job"})
+        assert publish.call_args.kwargs["exchange"] is producer._dci_workers_exchange
+        assert "confirm_timeout" not in publish.call_args.kwargs
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        MessageNacked(),
+        socket.timeout("confirmation timed out"),
+        NotFound("exchange missing"),
+    ],
+)
+def test_failed_confirms_raise_and_keep_alerts(producer, error):
+    producer._confirmed_connection = mock.Mock()
+    producer._confirmed_producer = mock.Mock()
+    producer._confirmed_producer.publish.side_effect = error
+    with mock.patch.object(dci_kombu.notifications, "send_alert_mail") as alert:
+        with pytest.raises(type(error)) as caught:
+            producer.publish_events(
+                {}, "github.owner.repo.push", confirm=True, raise_on_error=True
+            )
+    assert caught.value is error
+    alert.assert_called_once()
+    producer.close()
+    producer._confirmed_connection.release.assert_called_once_with()
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_producer_closes_both_connections_even_after_cleanup_failure(producer, failure):
+    producer._connection = mock.Mock()
+    producer._confirmed_connection = mock.Mock()
+    if failure:
+        producer._connection.release.side_effect = OSError("lost connection")
+    producer.close()
+    producer.close()
+    producer._connection.release.assert_called_once_with()
+    producer._confirmed_connection.release.assert_called_once_with()
+
+
 def test_event_publication_does_not_log_payload(producer, caplog):
     with caplog.at_level("INFO"), mock.patch.object(producer, "_get_producer"):
         producer.publish_events(
@@ -617,13 +705,3 @@ def test_event_publication_does_not_log_payload(producer, caplog):
         )
     assert "github.owner.repo.push" in caplog.text
     assert "sensitive webhook payload" not in caplog.text
-
-
-@pytest.mark.parametrize("failure", [False, True])
-def test_producer_closes_connection_even_after_cleanup_failure(producer, failure):
-    producer._connection = mock.Mock()
-    if failure:
-        producer._connection.release.side_effect = OSError("lost connection")
-    producer.close()
-    producer.close()
-    producer._connection.release.assert_called_once_with()

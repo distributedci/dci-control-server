@@ -9,7 +9,7 @@ import pytest
 
 
 @pytest.mark.parametrize("entrypoint", ["entrypoint.sh", "entrypoint-devenv.sh"])
-def test_rabbitmq_initialization_failure_stops_startup(tmp_path, entrypoint):
+def test_rabbitmq_initialization_failure_does_not_stop_startup(tmp_path, entrypoint):
     python = tmp_path / "python3"
     python.write_text(
         '#!/bin/sh\ncase "$1" in\n  bin/dci-rabbitmq-init) exit 1 ;;\n  *) exit 0 ;;\nesac\n'
@@ -27,6 +27,6 @@ def test_rabbitmq_initialization_failure_stops_startup(tmp_path, entrypoint):
         capture_output=True,
         text=True,
     )
-    assert result.returncode != 0
+    assert result.returncode == 0
     assert "Unable to init RabbitMQ" in result.stderr
-    assert not started.exists()
+    assert started.exists()

@@ -28,8 +28,7 @@ class GeneratedResource(Mixin, Base):
 
 
 @pytest.mark.parametrize("state", ["active", "archived"])
-def test_create_resource_returns_generated_values_after_commit(state):
-    engine = sa.create_engine("sqlite://")
+def test_create_resource_returns_generated_values_after_commit(state, engine):
     Base.metadata.create_all(engine)
     try:
         with Session(engine) as session, flask.Flask(__name__).test_request_context():
@@ -44,7 +43,7 @@ def test_create_resource_returns_generated_values_after_commit(state):
             assert not session.in_transaction()
             assert result == session.get(GeneratedResource, result["id"]).serialize()
     finally:
-        engine.dispose()
+        Base.metadata.drop_all(engine)
 
 
 def test_commit_failure_rolls_back_and_component_is_not_published():

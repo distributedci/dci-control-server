@@ -763,3 +763,29 @@ update_event_permission_schema = {
     "properties": {"event": _event_permission_event},
     "additionalProperties": False,
 }
+
+
+github_repository_id = {
+    **Properties.positive_integer,
+    "maximum": 2**63 - 1,
+}
+
+create_github_repository_schema = {
+    "type": "object",
+    "properties": {
+        "repository_id": github_repository_id,
+        "secret": Properties.non_empty_string,
+        "state": Properties.enum(RESOURCE_STATES),
+    },
+    "required": ["repository_id", "secret"],
+    "additionalProperties": False,
+}
+
+update_github_repository_schema = {
+    "type": "object",
+    "properties": {
+        "secret": Properties.non_empty_string,
+        "state": Properties.enum(RESOURCE_STATES),
+    },
+    "additionalProperties": False,
+}
