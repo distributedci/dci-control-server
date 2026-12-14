@@ -62,6 +62,29 @@ The REST API is available for any type of objects. You can browse the database o
 
 See [API doc](docs/API.md) for details.
 
+## Deploying event streaming and GitHub webhooks
+
+Apply the database migrations with `python3 bin/dci-dbsync` before deploying
+the updated API. Then run `python3 bin/dci-rabbitmq-init` to declare `dci.workers`,
+`dci.events` and the worker queue bindings before switching producers and external
+consumers (including analytics) to `dci.workers`. Both application entrypoints
+log a warning and continue starting the API if RabbitMQ initialization fails.
+Running `dci-rabbitmq-init` directly still returns a nonzero exit code on failure.
+Removal of the old `dci.exchange` is a separate operation, after its users have
+switched.
+
+Register GitHub repositories and their secrets through
+`/api/v1/github/webhooks/repositories`, grant the required event patterns through
+`/api/v1/event_permissions`, then configure GitHub to send JSON webhooks to
+`/api/v1/github/webhooks`. Existing event patterns must match the current routing
+keys: `topic.<topic-id>.component.created` and
+`github.<owner>.<repository>.<event>`. No additional migration is required for the
+PR review corrections.
+
+See the [NDJSON stream documentation](docs/API.md#event-stream) for the
+authenticated `/api/v1/events` endpoint, examples using `curl -N`, permission
+refresh behavior and delivery semantics.
+
 ## License
 
 Apache 2.0

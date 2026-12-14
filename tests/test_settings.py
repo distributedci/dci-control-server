@@ -1,0 +1,21 @@
+# Copyright (C) Red Hat, Inc
+# SPDX-License-Identifier: Apache-2.0
+
+import runpy
+
+from dci import settings as application_settings
+
+
+def test_authentication_tracking_requires_an_explicit_test_redis_url(monkeypatch):
+    url = "redis://localhost:6379/0"
+    monkeypatch.setenv("DCI_REDIS_URL", url)
+    monkeypatch.setattr(application_settings, "DCI_REDIS_URL", url)
+    monkeypatch.delenv("DCI_TEST_REDIS_URL", raising=False)
+    configuration = runpy.run_module("tests.settings")
+    assert configuration["DCI_REDIS_URL"] is None
+
+
+def test_test_redis_url_can_select_a_separate_server(monkeypatch):
+    url = "redis://test-redis:6379/0"
+    monkeypatch.setenv("DCI_TEST_REDIS_URL", url)
+    assert runpy.run_module("tests.settings")["DCI_REDIS_URL"] == url

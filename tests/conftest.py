@@ -43,7 +43,8 @@ def engine(request):
 
 @pytest.fixture
 def session(engine):
-    return sessionmaker(bind=engine)()
+    with sessionmaker(bind=engine)() as session:
+        yield session
 
 
 @pytest.fixture

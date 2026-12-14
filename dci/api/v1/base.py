@@ -79,8 +79,10 @@ def update_resource_orm(resource, data):
 def create_resource_orm(table, data):
     try:
         resource = table(**data)
-        resource_serialized = resource.serialize()
         flask.g.session.add(resource)
+        flask.g.session.flush()
+        flask.g.session.refresh(resource)
+        resource_serialized = resource.serialize()
         flask.g.session.commit()
         return resource_serialized
     except exc.IntegrityError:

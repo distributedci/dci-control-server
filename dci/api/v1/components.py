@@ -79,6 +79,11 @@ def create_components(user):
 
     flask.g.messaging.publish_components_created({"component_id": c["id"]})
 
+    flask.g.messaging.publish_events(
+        {"component": c},
+        f"topic.{c['topic_id']}.component.created",
+    )
+
     return flask.Response(
         json.dumps({"component": c}),
         201,

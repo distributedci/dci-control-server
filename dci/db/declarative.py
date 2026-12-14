@@ -81,9 +81,9 @@ def handle_pagination(query, args):
     return query
 
 
-def handle_args(query, model_object, args):
+def handle_args(query, model_object, args, excluded_columns=()):
+    columns = set(model_object.__mapper__.columns.keys()) - set(excluded_columns)
     if args.get("sort"):
-        columns = model_object.__mapper__.columns.keys()
         for s in args.get("sort"):
             asc = True
             if s.startswith("-"):
@@ -102,7 +102,6 @@ def handle_args(query, model_object, args):
         query = query.order_by(getattr(model_object, "created_at").desc())
     where = args.get("where")
     if where:
-        columns = model_object.__mapper__.columns.keys()
         for w in where:
             try:
                 name, value = w.split(":", 1)
@@ -116,6 +115,8 @@ def handle_args(query, model_object, args):
                     },
                 )
 
+            if name in excluded_columns:
+                raise dci_exc.DCIException("Invalid where field")
             if name not in columns:
                 raise dci_exc.DCIException(
                     'Invalid where key: "%s"' % w,
@@ -151,8 +152,11 @@ def handle_args(query, model_object, args):
     elif args.get("query"):
         try:
             parsed_query = query_dsl.parse(args.get("query"))
+            _validate_query_fields(parsed_query, columns)
             query = query_dsl.build(query, parsed_query, model_object)
         except pp.ParseException as pe:
+            if excluded_columns:
+                raise dci_exc.DCIException("Invalid query") from None
             raise dci_exc.DCIException("error while parsing the query %s" % str(pe))
     if args.get("created_after"):
         query = query.filter(
@@ -163,3 +167,14 @@ def handle_args(query, model_object, args):
             getattr(model_object, "updated_at") >= args.get("updated_after")
         )
     return query
+
+
+def _validate_query_fields(expression, columns):
+    if isinstance(expression[0], list):
+        for operand in expression:
+            _validate_query_fields(operand, columns)
+    elif expression[0] in ("and", "or", "not"):
+        for operand in expression[1:]:
+            _validate_query_fields(operand, columns)
+    elif expression[1] not in columns:
+        raise dci_exc.DCIException("Invalid query field")

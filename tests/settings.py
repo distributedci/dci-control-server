@@ -14,6 +14,10 @@
 # License for the specific language governing permissions and limitations
 # under the License.
 
+import os
+
+DCI_REDIS_URL = os.getenv("DCI_TEST_REDIS_URL")
+
 DEBUG = False
 
 LOG_FILE = "/dev/null"

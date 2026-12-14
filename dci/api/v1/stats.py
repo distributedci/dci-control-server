@@ -102,6 +102,6 @@ ORDER BY
     jobs.created_at DESC;
 """.format(team_query=_build_team_query(user)))
 
-    result = flask.g.db_conn.execute(sql)
+    result = flask.g.session.execute(sql)
     jobs = [dict(row) for row in result.mappings()]
     return flask.jsonify({"stats": _format_stats(jobs)})

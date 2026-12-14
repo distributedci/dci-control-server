@@ -16,6 +16,7 @@
 
 from dci.common.exceptions import DCIException
 from dci.common.args import parse_args
+from dci.common.messaging import is_valid_routing_key
 from jsonschema import validators, FormatChecker, Draft4Validator
 from jsonschema.exceptions import ValidationError
 
@@ -75,8 +76,14 @@ def _is_key_value_csv(validator, value, instance, schema):
             yield ValidationError("'%s' is not a 'key value csv'" % instance)
 
 
+def _is_routing_key(validator, value, instance, schema):
+    if not is_valid_routing_key(instance):
+        yield ValidationError("Event must contain between 1 and 255 UTF-8 bytes")
+
+
 all_validators = dict(Draft4Validator.VALIDATORS)
 all_validators["is_key_value_csv"] = _is_key_value_csv
+all_validators["is_routing_key"] = _is_routing_key
 
 
 def extend_with_default(validator_class):
@@ -735,4 +742,50 @@ update_pipeline_properties = {
 update_pipeline_schema = {
     "type": "object",
     "properties": update_pipeline_properties,
+}
+
+
+_event_permission_event = {**Properties.non_empty_string, "is_routing_key": True}
+
+create_event_permission_schema = {
+    "type": "object",
+    "properties": {
+        "remoteci_id": Properties.uuid,
+        "event": _event_permission_event,
+        "state": Properties.enum(RESOURCE_STATES),
+    },
+    "required": ["remoteci_id", "event"],
+    "additionalProperties": False,
+}
+
+update_event_permission_schema = {
+    "type": "object",
+    "properties": {"event": _event_permission_event},
+    "additionalProperties": False,
+}
+
+
+github_repository_id = {
+    **Properties.positive_integer,
+    "maximum": 2**63 - 1,
+}
+
+create_github_repository_schema = {
+    "type": "object",
+    "properties": {
+        "repository_id": github_repository_id,
+        "secret": Properties.non_empty_string,
+        "state": Properties.enum(RESOURCE_STATES),
+    },
+    "required": ["repository_id", "secret"],
+    "additionalProperties": False,
+}
+
+update_github_repository_schema = {
+    "type": "object",
+    "properties": {
+        "secret": Properties.non_empty_string,
+        "state": Properties.enum(RESOURCE_STATES),
+    },
+    "additionalProperties": False,
 }
