@@ -238,7 +238,11 @@ def test_events_releases_request_resources_while_streaming(
 def test_events_loads_only_current_remoteci_active_permissions(
     app, session, remoteci_headers, team1_remoteci, team2_remoteci, consumer
 ):
-    patterns = ["topic.one.component.*", "topic.*.component.created", "topic.#"]
+    patterns = [
+        "dci.topic.one.component.*",
+        "dci.topic.*.component.created",
+        "dci.topic.#",
+    ]
     for pattern in patterns:
         session.add(
             models2.EventPermission(
@@ -246,9 +250,9 @@ def test_events_loads_only_current_remoteci_active_permissions(
             )
         )
     for remoteci, state, pattern in (
-        (team1_remoteci, "inactive", "topic.inactive.#"),
-        (team1_remoteci, "archived", "topic.archived.#"),
-        (team2_remoteci, "active", "topic.other.#"),
+        (team1_remoteci, "inactive", "dci.topic.inactive.#"),
+        (team1_remoteci, "archived", "dci.topic.archived.#"),
+        (team2_remoteci, "active", "dci.topic.other.#"),
     ):
         session.add(
             models2.EventPermission(
@@ -268,17 +272,18 @@ def test_events_loads_only_current_remoteci_active_permissions(
         assert set(loaded_patterns) == set(patterns)
 
 
+@pytest.mark.parametrize(
+    "pattern", ["dci.topic.RHEL-8.0.component.*", "dci.topic.#.component.created"]
+)
 def test_events_delivers_snapshot_without_database_access_between_refreshes(
-    app, session, remoteci_headers, team1_remoteci, broker, live_consumers
+    app, session, remoteci_headers, team1_remoteci, broker, live_consumers, pattern
 ):
     session.add(
-        models2.EventPermission(
-            remoteci_id=UUID(team1_remoteci["id"]), event="topic.*.component.*"
-        )
+        models2.EventPermission(remoteci_id=UUID(team1_remoteci["id"]), event=pattern)
     )
     session.commit()
     payload = {"component": {"id": "snapshot", "team_id": "private-team"}}
-    routing_key = "topic.example.component.created"
+    routing_key = "dci.topic.RHEL-8.0.component.created"
 
     with app.test_client().get(
         "/api/v1/events", headers=remoteci_headers, buffered=False
@@ -313,8 +318,8 @@ def test_event_permission_changes_apply_without_reconnection(
     monotonic_clock,
     change,
 ):
-    old_key = "topic.old.component.created"
-    new_key = "topic.new.component.created"
+    old_key = "dci.topic.old.component.created"
+    new_key = "dci.topic.new.component.created"
     permission = None
     if change != "created":
         permission = models2.EventPermission(
@@ -397,18 +402,19 @@ def test_all_open_streams_refresh_their_own_bindings(
             assert next(stream) == HEARTBEAT
         session.add(
             models2.EventPermission(
-                remoteci_id=UUID(team1_remoteci["id"]), event="topic.one.component.*"
+                remoteci_id=UUID(team1_remoteci["id"]),
+                event="dci.topic.one.component.*",
             )
         )
         session.commit()
 
         monotonic_clock[0] = 15
         assert next(streams[0]) == HEARTBEAT
-        assert live_consumers[0]._event_patterns == {"topic.one.component.*"}
+        assert live_consumers[0]._event_patterns == {"dci.topic.one.component.*"}
         assert not live_consumers[1]._event_patterns
         assert next(streams[1]) == HEARTBEAT
 
-        key = "topic.one.component.created"
+        key = "dci.topic.one.component.created"
         producer = kombu.Producer(broker, serializer="json")
         producer.publish(
             {"new_permission": True},

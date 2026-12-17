@@ -48,11 +48,22 @@ def test_create_components_active(mock_kp, client_admin, rhel_80_topic_id):
 
 @pytest.mark.parametrize("private", [False, True])
 @pytest.mark.parametrize("state", ["active", "archived"])
+@pytest.mark.parametrize("topic_name", ["RHEL-8.0", "OpenShift-4.19", "Topic.É.🚀"])
 @mock.patch("dci.app.dci_kombu.KombuProducer")
 def test_create_component_publishes_complete_committed_event(
-    mock_kp, client_admin, rhel_80_topic_id, team1_id, session, private, state
+    mock_kp,
+    client_admin,
+    rhel_80_topic_id,
+    team1_id,
+    session,
+    private,
+    state,
+    topic_name,
 ):
     producer = mock_kp.return_value
+    topic = session.get(models2.Topic, uuid.UUID(rhel_80_topic_id))
+    topic.name = topic_name
+    session.commit()
     data = {
         "name": "SSE component",
         "type": "compose",
@@ -69,7 +80,8 @@ def test_create_component_publishes_complete_committed_event(
         assert snapshot == component.serialize()
         assert set(models2.Component.__table__.columns.keys()) <= snapshot.keys()
         assert snapshot["team_id"] == (team1_id if private else None)
-        assert routing_key == f"topic.{rhel_80_topic_id}.component.created"
+        assert snapshot["topic_id"] == rhel_80_topic_id
+        assert routing_key == f"dci.topic.{topic_name}.component.created"
 
     producer.publish_events.side_effect = check_publication
     response = client_admin.post("/api/v1/components", data=data)
@@ -81,6 +93,87 @@ def test_create_component_publishes_complete_committed_event(
     producer.publish_components_created.assert_called_once_with(
         {"component_id": response.data["component"]["id"]}
     )
+
+
+@pytest.mark.parametrize(
+    "topic_name,published",
+    [
+        ("t" * 227, True),
+        ("t" * 228, False),
+        ("é" * 113 + "x", True),
+        ("é" * 114, False),
+        ("🚀" * 56 + "xxx", True),
+        ("🚀" * 57, False),
+    ],
+)
+@mock.patch("dci.app.dci_kombu.KombuProducer")
+def test_component_event_routing_key_utf8_limit(
+    mock_kp, client_admin, rhel_80_topic_id, session, caplog, topic_name, published
+):
+    topic = session.get(models2.Topic, uuid.UUID(rhel_80_topic_id))
+    topic.name = topic_name
+    session.commit()
+    producer = mock_kp.return_value
+    response = client_admin.post(
+        "/api/v1/components",
+        data={"name": "boundary", "type": "compose", "topic_id": rhel_80_topic_id},
+    )
+    assert response.status_code == 201
+    component = response.data["component"]
+    stored = session.get(models2.Component, uuid.UUID(component["id"]))
+    assert stored.serialize() == component
+    producer.publish_components_created.assert_called_once_with(
+        {"component_id": component["id"]}
+    )
+    routing_key = f"dci.topic.{topic_name}.component.created"
+    assert len(routing_key.encode("utf-8")) == (255 if published else 256)
+    if published:
+        producer.publish_events.assert_called_once_with(
+            {"component": component}, routing_key
+        )
+        assert "Skipping component.created event" not in caplog.text
+    else:
+        producer.publish_events.assert_not_called()
+        assert "Skipping component.created event" in caplog.text
+        assert rhel_80_topic_id in caplog.text
+
+
+@mock.patch("dci.app.dci_kombu.KombuProducer")
+def test_component_events_use_current_topic_name_after_rename(
+    mock_kp, client_admin, rhel_80_topic_id, session
+):
+    data = {"name": "first", "type": "compose", "topic_id": rhel_80_topic_id}
+    assert client_admin.post("/api/v1/components", data=data).status_code == 201
+    topic = session.get(models2.Topic, uuid.UUID(rhel_80_topic_id))
+    topic.name = "Renamed.Topic"
+    session.commit()
+    assert (
+        client_admin.post(
+            "/api/v1/components", data={**data, "name": "second"}
+        ).status_code
+        == 201
+    )
+    assert [
+        call.args[1] for call in mock_kp.return_value.publish_events.call_args_list
+    ] == [
+        "dci.topic.RHEL-8.0.component.created",
+        "dci.topic.Renamed.Topic.component.created",
+    ]
+
+
+@mock.patch("dci.app.dci_kombu.KombuProducer")
+def test_component_creation_with_unknown_topic_does_not_publish(mock_kp, client_admin):
+    response = client_admin.post(
+        "/api/v1/components",
+        data={
+            "name": "missing topic",
+            "type": "compose",
+            "topic_id": str(uuid.uuid4()),
+        },
+    )
+    assert response.status_code == 409
+    mock_kp.return_value.publish_events.assert_not_called()
+    mock_kp.return_value.publish_components_created.assert_not_called()
 
 
 @mock.patch("dci.app.dci_kombu.KombuProducer")

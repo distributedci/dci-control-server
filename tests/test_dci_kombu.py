@@ -152,7 +152,7 @@ def test_init_reports_exchange_declaration_failure(broker, init_rabbitmq):
 def test_events_consumer_declares_temporary_queue(broker, init_rabbitmq):
     init_rabbitmq()
     remoteci_id = str(uuid4())
-    patterns = ["topic.*.component.created", "topic.example.component.*"]
+    patterns = ["dci.topic.*.component.created", "dci.topic.example.component.*"]
     consumer = dci_kombu.KombuEventsConsumer(remoteci_id, patterns)
     try:
         consumer.open()
@@ -183,7 +183,7 @@ def test_component_created_is_broadcast_to_each_stream(
     if same_remoteci:
         remoteci_ids[1] = remoteci_ids[0]
     consumers = [
-        dci_kombu.KombuEventsConsumer(id_, ["topic.*.component.created"])
+        dci_kombu.KombuEventsConsumer(id_, ["dci.topic.#.component.created"])
         for id_ in remoteci_ids
     ]
     try:
@@ -194,15 +194,15 @@ def test_component_created_is_broadcast_to_each_stream(
         message = {
             "component": {"id": str(uuid4()), "topic_id": topic_id, "team_id": None}
         }
-        routing_key = f"topic.{topic_id}.component.created"
+        routing_key = "dci.topic.RHEL-8.0.component.created"
         producer.publish_events(message, routing_key)
         for consumer in consumers:
             assert consumer.receive(timeout=0.1) == (message, routing_key)
         producer.publish_events(
-            {"ignored": True}, f"topic.{topic_id}.component.updated"
+            {"ignored": True}, "dci.topic.RHEL-8.0.component.updated"
         )
         producer.publish_events(
-            {"ignored": True}, f"topic.{topic_id}.component.created.extra"
+            {"ignored": True}, "dci.topic.RHEL-8.0.component.created.extra"
         )
         for consumer in consumers:
             assert consumer._consumer.queues[0].get(no_ack=True) is None
@@ -215,20 +215,22 @@ def test_malformed_json_is_skipped_and_consumption_continues(
     broker, producer, init_rabbitmq, caplog
 ):
     init_rabbitmq()
-    consumer = dci_kombu.KombuEventsConsumer(str(uuid4()), ["topic.#"])
+    consumer = dci_kombu.KombuEventsConsumer(str(uuid4()), ["dci.topic.#"])
     try:
         consumer.open()
         kombu.Producer(broker).publish(
             "invalid JSON",
             exchange=producer._events_exchange,
-            routing_key="topic.example.component.created",
+            routing_key="dci.topic.example.component.created",
             serializer="raw",
             content_type="application/json",
             content_encoding="utf-8",
         )
         assert consumer.receive(timeout=0.1) is None
         assert "Ignoring malformed event message" in caplog.text
-        producer.publish_events({"component": {}}, "topic.example.component.created")
+        producer.publish_events(
+            {"component": {}}, "dci.topic.example.component.created"
+        )
         assert consumer.receive(timeout=0.1)[0]["component"] == {}
     finally:
         consumer.close()
@@ -240,7 +242,7 @@ def test_closing_one_stream_preserves_other_streams_for_same_remoteci(
     init_rabbitmq()
     remoteci_id = str(uuid4())
     consumers = [
-        dci_kombu.KombuEventsConsumer(remoteci_id, ["topic.#"]) for _ in range(3)
+        dci_kombu.KombuEventsConsumer(remoteci_id, ["dci.topic.#"]) for _ in range(3)
     ]
     first, second, replacement = consumers
     try:
@@ -249,7 +251,7 @@ def test_closing_one_stream_preserves_other_streams_for_same_remoteci(
         first.close()
         replacement.open()
         message = {"component": {"id": str(uuid4())}}
-        routing_key = "topic.example.component.created"
+        routing_key = "dci.topic.example.component.created"
         producer.publish_events(message, routing_key)
         assert second.receive(timeout=0.1) == (message, routing_key)
         assert replacement.receive(timeout=0.1) == (message, routing_key)
@@ -264,8 +266,8 @@ def test_consumer_startup_failure_preserves_other_streams(
 ):
     init_rabbitmq()
     remoteci_id = str(uuid4())
-    owner = dci_kombu.KombuEventsConsumer(remoteci_id, ["topic.#"])
-    failed = dci_kombu.KombuEventsConsumer(remoteci_id, ["topic.#"])
+    owner = dci_kombu.KombuEventsConsumer(remoteci_id, ["dci.topic.#"])
+    failed = dci_kombu.KombuEventsConsumer(remoteci_id, ["dci.topic.#"])
     try:
         owner.open()
         target, method = {
@@ -278,7 +280,9 @@ def test_consumer_startup_failure_preserves_other_streams(
                 failed.open()
         assert failed._closed
         assert not owner._closed
-        producer.publish_events({"component": {}}, "topic.example.component.created")
+        producer.publish_events(
+            {"component": {}}, "dci.topic.example.component.created"
+        )
         assert owner.receive(timeout=0.1)[0]["component"] == {}
     finally:
         owner.close()
@@ -309,13 +313,13 @@ def test_non_object_json_messages_are_ignored(
     broker, producer, init_rabbitmq, caplog, payload
 ):
     init_rabbitmq()
-    consumer = dci_kombu.KombuEventsConsumer(str(uuid4()), ["topic.#"])
+    consumer = dci_kombu.KombuEventsConsumer(str(uuid4()), ["dci.topic.#"])
     try:
         consumer.open()
         producer._get_producer().publish(
             payload,
             exchange=producer._events_exchange,
-            routing_key="topic.example.component.created",
+            routing_key="dci.topic.example.component.created",
         )
         assert consumer.receive(timeout=0.1) is None
         assert "expected a JSON object" in caplog.text
@@ -327,30 +331,49 @@ def test_non_object_json_messages_are_ignored(
     "patterns,expected",
     [
         ([], set()),
-        (["topic.one.component.created"], {"topic.one.component.created"}),
+        (["dci.topic.one.component.created"], {"dci.topic.one.component.created"}),
         (
-            ["topic.one.component.*"],
-            {"topic.one.component.created", "topic.one.component.updated"},
+            ["dci.topic.one.component.*"],
+            {"dci.topic.one.component.created", "dci.topic.one.component.updated"},
         ),
         (
-            ["topic.*.component.created"],
-            {"topic.one.component.created", "topic.two.component.created"},
+            ["dci.topic.*.component.created"],
+            {"dci.topic.one.component.created", "dci.topic.two.component.created"},
         ),
         (
-            ["topic.#"],
+            ["dci.topic.RHEL-8.0.component.*"],
             {
-                "topic.one.component.created",
-                "topic.one.component.updated",
-                "topic.two.component.created",
-                "topic.one.job.created",
+                "dci.topic.RHEL-8.0.component.created",
+                "dci.topic.RHEL-8.0.component.updated",
             },
         ),
         (
-            ["topic.one.component.*", "topic.*.component.created"],
+            ["dci.topic.#.component.created"],
             {
-                "topic.one.component.created",
-                "topic.one.component.updated",
-                "topic.two.component.created",
+                "dci.topic.one.component.created",
+                "dci.topic.two.component.created",
+                "dci.topic.RHEL-8.0.component.created",
+                "dci.topic.OpenShift-4.19.component.created",
+            },
+        ),
+        (
+            ["dci.topic.#"],
+            {
+                "dci.topic.one.component.created",
+                "dci.topic.one.component.updated",
+                "dci.topic.two.component.created",
+                "dci.topic.one.job.created",
+                "dci.topic.RHEL-8.0.component.created",
+                "dci.topic.RHEL-8.0.component.updated",
+                "dci.topic.OpenShift-4.19.component.created",
+            },
+        ),
+        (
+            ["dci.topic.one.component.*", "dci.topic.*.component.created"],
+            {
+                "dci.topic.one.component.created",
+                "dci.topic.one.component.updated",
+                "dci.topic.two.component.created",
             },
         ),
     ],
@@ -361,11 +384,15 @@ def test_events_consumer_routes_only_permission_patterns(
     init_rabbitmq()
     consumer = dci_kombu.KombuEventsConsumer(str(uuid4()), patterns)
     routing_keys = [
-        "topic.one.component.created",
-        "topic.one.component.updated",
-        "topic.two.component.created",
-        "topic.one.job.created",
+        "dci.topic.one.component.created",
+        "dci.topic.one.component.updated",
+        "dci.topic.two.component.created",
+        "dci.topic.one.job.created",
+        "dci.topic.RHEL-8.0.component.created",
+        "dci.topic.RHEL-8.0.component.updated",
+        "dci.topic.OpenShift-4.19.component.created",
         "other.one.component.created",
+        "topic.RHEL-8.0.component.created",
     ]
     try:
         consumer.open()
@@ -391,20 +418,20 @@ def test_consumers_for_different_remotecis_have_independent_permissions(
 ):
     init_rabbitmq()
     consumers = [
-        dci_kombu.KombuEventsConsumer(str(uuid4()), [f"topic.{topic}.component.*"])
-        for topic in ("one", "two")
+        dci_kombu.KombuEventsConsumer(str(uuid4()), [f"dci.topic.{topic}.component.*"])
+        for topic in ("RHEL-8.0", "OpenShift-4.19")
     ]
     try:
         for consumer in consumers:
             consumer.open()
-        for topic in ("one", "two"):
+        for topic in ("RHEL-8.0", "OpenShift-4.19"):
             producer.publish_events(
-                {"topic": topic}, f"topic.{topic}.component.created"
+                {"topic": topic}, f"dci.topic.{topic}.component.created"
             )
-        for consumer, topic in zip(consumers, ("one", "two")):
+        for consumer, topic in zip(consumers, ("RHEL-8.0", "OpenShift-4.19")):
             payload, routing_key = consumer.receive(timeout=0.1)
             assert payload["topic"] == topic
-            assert routing_key == f"topic.{topic}.component.created"
+            assert routing_key == f"dci.topic.{topic}.component.created"
             assert consumer._consumer.queues[0].get(no_ack=True) is None
     finally:
         for consumer in consumers:
@@ -415,22 +442,22 @@ def test_consumer_copies_patterns_and_uses_delivery_routing_key(
     broker, producer, init_rabbitmq
 ):
     init_rabbitmq()
-    patterns = ["topic.one.component.created"]
+    patterns = ["dci.topic.one.component.created"]
     consumer = dci_kombu.KombuEventsConsumer(str(uuid4()), patterns)
-    patterns.append("topic.two.component.created")
+    patterns.append("dci.topic.two.component.created")
     try:
         consumer.open()
         producer._get_producer().publish(
             {"snapshot": True},
             exchange=producer._events_exchange,
-            routing_key="topic.one.component.created",
+            routing_key="dci.topic.one.component.created",
             headers={"routing_key": "misleading.header"},
         )
         assert consumer.receive(timeout=0.1) == (
             {"snapshot": True},
-            "topic.one.component.created",
+            "dci.topic.one.component.created",
         )
-        producer.publish_events({}, "topic.two.component.created")
+        producer.publish_events({}, "dci.topic.two.component.created")
         with pytest.raises(socket.timeout):
             consumer.receive(timeout=0.01)
     finally:
@@ -442,8 +469,8 @@ def test_permission_bindings_update_without_reconnecting(
     broker, producer, init_rabbitmq, change
 ):
     init_rabbitmq()
-    old_key = "topic.old.component.created"
-    new_key = "topic.new.component.created"
+    old_key = "dci.topic.old.component.created"
+    new_key = "dci.topic.new.component.created"
     patterns = [] if change == "created" else [old_key]
     remoteci_id = str(uuid4())
     first = dci_kombu.KombuEventsConsumer(remoteci_id, patterns)
@@ -479,7 +506,7 @@ def test_permission_bindings_update_without_reconnecting(
 
 def test_unchanged_permissions_do_not_change_bindings(broker, init_rabbitmq):
     init_rabbitmq()
-    patterns = ["topic.one.#", "topic.*.component.created"]
+    patterns = ["dci.topic.one.#", "dci.topic.*.component.created"]
     consumer = dci_kombu.KombuEventsConsumer(str(uuid4()), patterns)
     try:
         consumer.open()
@@ -498,7 +525,7 @@ def test_new_bindings_are_added_before_old_bindings_are_removed(
 ):
     init_rabbitmq()
     consumer = dci_kombu.KombuEventsConsumer(
-        str(uuid4()), ["topic.#", "topic.one.component.*"]
+        str(uuid4()), ["dci.topic.#", "dci.topic.one.component.*"]
     )
     try:
         consumer.open()
@@ -512,22 +539,24 @@ def test_new_bindings_are_added_before_old_bindings_are_removed(
             operations.attach_mock(bind, "bind")
             operations.attach_mock(unbind, "unbind")
             consumer.update_bindings(
-                ["topic.one.component.*", "topic.*.component.created"]
+                ["dci.topic.one.component.*", "dci.topic.*.component.created"]
             )
         assert operations.mock_calls == [
-            mock.call.bind(consumer._exchange, routing_key="topic.*.component.created"),
-            mock.call.unbind(consumer._exchange, routing_key="topic.#"),
+            mock.call.bind(
+                consumer._exchange, routing_key="dci.topic.*.component.created"
+            ),
+            mock.call.unbind(consumer._exchange, routing_key="dci.topic.#"),
         ]
         assert consumer._event_patterns == {
-            "topic.one.component.*",
-            "topic.*.component.created",
+            "dci.topic.one.component.*",
+            "dci.topic.*.component.created",
         }
         keys = [
-            "topic.one.component.created",
-            "topic.one.component.updated",
-            "topic.two.component.created",
+            "dci.topic.one.component.created",
+            "dci.topic.one.component.updated",
+            "dci.topic.two.component.created",
         ]
-        for key in keys + ["topic.two.job.created"]:
+        for key in keys + ["dci.topic.two.job.created"]:
             producer.publish_events({"key": key}, key)
         received = [consumer.receive(timeout=0.1)[1] for _ in keys]
         assert sorted(received) == sorted(keys)
@@ -540,7 +569,7 @@ def test_removing_bindings_preserves_already_routed_messages(
     broker, producer, init_rabbitmq
 ):
     init_rabbitmq()
-    key = "topic.one.component.created"
+    key = "dci.topic.one.component.created"
     consumer = dci_kombu.KombuEventsConsumer(str(uuid4()), [key])
     try:
         consumer.open()
@@ -565,12 +594,12 @@ def test_adding_bindings_does_not_replay_earlier_events(
     broker, producer, init_rabbitmq
 ):
     init_rabbitmq()
-    key = "topic.one.component.created"
+    key = "dci.topic.one.component.created"
     consumer = dci_kombu.KombuEventsConsumer(str(uuid4()), [])
     try:
         consumer.open()
         producer.publish_events({"before": True}, key)
-        consumer.update_bindings(["topic.one.component.*"])
+        consumer.update_bindings(["dci.topic.one.component.*"])
         producer.publish_events({"before": False}, key)
         assert consumer.receive(timeout=0.1)[0]["before"] is False
         assert consumer._consumer.queues[0].get(no_ack=True) is None
@@ -611,7 +640,7 @@ def test_invalid_content_is_skipped_without_breaking_consumer(
     broker, producer, init_rabbitmq, content_type, body, caplog
 ):
     init_rabbitmq()
-    consumer = dci_kombu.KombuEventsConsumer(str(uuid4()), ["topic.#"])
+    consumer = dci_kombu.KombuEventsConsumer(str(uuid4()), ["dci.topic.#"])
     try:
         consumer.open()
         producer._get_producer().publish(
@@ -620,11 +649,11 @@ def test_invalid_content_is_skipped_without_breaking_consumer(
             content_type=content_type,
             content_encoding="utf-8",
             exchange=producer._events_exchange,
-            routing_key="topic.one.component.created",
+            routing_key="dci.topic.one.component.created",
         )
         assert consumer.receive(timeout=0.1) is None
         assert "Ignoring" in caplog.text
-        producer.publish_events({"ok": True}, "topic.one.component.created")
+        producer.publish_events({"ok": True}, "dci.topic.one.component.created")
         assert consumer.receive(timeout=0.1)[0]["ok"] is True
     finally:
         consumer.close()

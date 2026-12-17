@@ -64,6 +64,11 @@ See [API doc](docs/API.md) for details.
 
 ## Deploying event streaming and GitHub webhooks
 
+Before the organization/ETag upgrade, pause traffic to the legacy GitHub registry
+endpoints and webhook deliveries, then verify that `github_repositories` is
+physically empty, including archived rows. Keep legacy traffic paused throughout
+the migration and until the updated API is serving the GitHub endpoints.
+
 Apply the database migrations with `python3 bin/dci-dbsync` before deploying
 the updated API. Then run `python3 bin/dci-rabbitmq-init` to declare `dci.workers`,
 `dci.events` and the worker queue bindings before switching producers and external
@@ -73,13 +78,59 @@ Running `dci-rabbitmq-init` directly still returns a nonzero exit code on failur
 Removal of the old `dci.exchange` is a separate operation, after its users have
 switched.
 
-Register GitHub repositories and their secrets through
-`/api/v1/github/webhooks/repositories`, grant the required event patterns through
+Register GitHub repositories or organizations and their secrets through
+`/api/v1/github/webhooks/repositories` or `/api/v1/github/webhooks/organizations`,
+grant the required event patterns through
 `/api/v1/event_permissions`, then configure GitHub to send JSON webhooks to
 `/api/v1/github/webhooks`. Existing event patterns must match the current routing
-keys: `topic.<topic-id>.component.created` and
-`github.<owner>.<repository>.<event>`. No additional migration is required for the
-PR review corrections.
+keys: `dci.topic.<topic-name>.component.created` and
+`github.<owner>.<repository>.<event>`. Organization events without a repository
+use `github.<organization>.<event>`. A permission `github.<organization>.#` covers
+both, and an organization registration does not require individual repository
+registrations.
+
+Component routing keys use the topic name unchanged, including its case and
+dots, for example `dci.topic.RHEL-8.0.component.created`. Update permissions that
+use topic UUIDs or the previous prefix. Use `dci.topic.RHEL-8.0.component.*` for
+one topic, or `dci.topic.#.component.created` for all component creations. Topic
+renames change subsequent routing keys. Keys exceeding 255 UTF-8 bytes are
+logged and skipped; component creation and worker notifications still succeed.
+Permissions follow the topic name, not its UUID: reusing a name for another
+topic also grants access to that topic's matching events. Coordinate permission
+updates with topic renames and name reuse.
+
+Apply migration `c4e8f1a29d60` before deploying the organization/ETag API update.
+The repository registry must be empty: numeric GitHub IDs cannot be converted
+locally to names. The migration and its downgrade refuse a populated registry.
+Register an organization with `name` and `secret`, or a repository with `name`,
+`organization_name` (its owner) and `secret`. Names match `organization.login` or
+`repository.full_name` from GitHub, including their case.
+Both GitHub registries now return `etag` in JSON and `ETag` on POST, individual GET
+and PUT. Adapt repository PUT/DELETE clients to send `If-Match`; missing headers
+return `412`, stale versions return `409`. GitHub deliveries continue to use HMAC,
+with required `X-GitHub-Hook-Installation-Target-Type` and
+`X-GitHub-Hook-Installation-Target-ID` headers. The type selects the registry,
+the ID is checked against the payload, and the secret is selected by name.
+For an organization webhook containing a repository, its owner must match
+`organization.login`, including case; inconsistent metadata returns `400`.
+
+For a GitHub rename or transfer, create replacement registrations in the
+`inactive` state, install the new event permissions and confirm the bindings
+are loaded before activating the replacements with their current ETags.
+Confirm the bindings in RabbitMQ or reconnect the affected streams after saving
+the permissions. Then archive the old registrations with their current ETags.
+A repository rename within an organization does not require replacing its
+organization registration: prepare its new bindings before the rename while
+the organization webhook remains active. Failed deliveries must be redelivered
+manually from GitHub. See the [GitHub webhook documentation](docs/API.md#github-webhooks)
+for the recovery procedure.
+
+Before rolling back migration `c4e8f1a29d60`, stop registry writes and webhook
+deliveries, and securely back up both registries, including their secrets.
+The repository registry must be physically empty; archiving entries is not
+sufficient. The downgrade also drops all organization registrations. Plan any
+physical cleanup and restoration explicitly, or restore a compatible database
+backup as described in the webhook documentation.
 
 See the [NDJSON stream documentation](docs/API.md#event-stream) for the
 authenticated `/api/v1/events` endpoint, examples using `curl -N`, permission
