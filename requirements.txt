@@ -20,6 +20,7 @@ passlib
 kombu
 boto3
 redis
+statsd==3.3.0
 dciauth
 tenacity
 defusedxml

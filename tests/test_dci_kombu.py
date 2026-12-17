@@ -39,7 +39,14 @@ def broker(monkeypatch):
 
 
 @pytest.fixture
-def producer(broker):
+def increment_counter(monkeypatch):
+    counter = mock.Mock()
+    monkeypatch.setattr(dci_kombu.metrics, "increment_counter", counter)
+    return counter
+
+
+@pytest.fixture
+def producer(broker, increment_counter):
     producer = dci_kombu.KombuProducer()
     yield producer
     producer.close()
@@ -101,7 +108,9 @@ def test_events_and_workers_receive_separate_json_messages(
 
 
 @pytest.mark.parametrize("failure_stage", ["connection", "publication"])
-def test_publish_events_alerts_on_transport_errors(producer, failure_stage, caplog):
+def test_publish_events_counts_transport_errors(
+    producer, increment_counter, failure_stage, caplog
+):
     error = OSError("RabbitMQ unavailable")
     if failure_stage == "connection":
         target = producer._connection
@@ -111,35 +120,40 @@ def test_publish_events_alerts_on_transport_errors(producer, failure_stage, capl
         target = producer._producer
         method = "publish"
 
-    with mock.patch.object(target, method, side_effect=error), mock.patch.object(
-        dci_kombu.notifications, "send_alert_mail"
-    ) as send_alert:
+    with mock.patch.object(target, method, side_effect=error):
         result = producer.publish_events({"job_id": "event-job"}, "dci.jobs.created")
 
     assert result is None
-    send_alert.assert_called_once()
-    assert send_alert.call_args.kwargs["subject"] == "RabbitMQ transport error"
-    assert "RabbitMQ unavailable" in send_alert.call_args.kwargs["message"]
+    increment_counter.assert_called_once_with(dci_kombu.METRIC_MESSAGES_FAILED)
     assert any(record.exc_info for record in caplog.records)
 
 
 @pytest.mark.parametrize("failure_stage", ["connection", "publication"])
-def test_publish_events_can_raise_after_alerting(producer, failure_stage):
+def test_publish_events_can_raise_after_counting_failure(
+    producer, increment_counter, failure_stage
+):
     error = OSError("RabbitMQ unavailable")
     if failure_stage == "connection":
         target, method = producer._connection, "channel"
     else:
         producer._producer = mock.Mock()
         target, method = producer._producer, "publish"
-    with mock.patch.object(target, method, side_effect=error), mock.patch.object(
-        dci_kombu.notifications, "send_alert_mail"
-    ) as alert:
+    with mock.patch.object(target, method, side_effect=error):
         with pytest.raises(OSError) as caught:
             producer.publish_events(
                 {}, "github.distributedci.example.push", raise_on_error=True
             )
     assert caught.value is error
-    alert.assert_called_once()
+    increment_counter.assert_called_once_with(dci_kombu.METRIC_MESSAGES_FAILED)
+
+
+def test_publish_events_counts_successful_publication(producer, increment_counter):
+    producer._producer = mock.Mock()
+
+    result = producer.publish_events({"job_id": "event-job"}, "dci.jobs.created")
+
+    assert result is producer._producer.publish.return_value
+    increment_counter.assert_called_once_with(dci_kombu.METRIC_MESSAGES_SENT)
 
 
 def test_init_reports_exchange_declaration_failure(broker, init_rabbitmq):
@@ -700,17 +714,16 @@ def test_confirmed_publications_use_separate_connection_and_bounded_wait(produce
         NotFound("exchange missing"),
     ],
 )
-def test_failed_confirms_raise_and_keep_alerts(producer, error):
+def test_failed_confirms_raise_and_count_failures(producer, increment_counter, error):
     producer._confirmed_connection = mock.Mock()
     producer._confirmed_producer = mock.Mock()
     producer._confirmed_producer.publish.side_effect = error
-    with mock.patch.object(dci_kombu.notifications, "send_alert_mail") as alert:
-        with pytest.raises(type(error)) as caught:
-            producer.publish_events(
-                {}, "github.owner.repo.push", confirm=True, raise_on_error=True
-            )
+    with pytest.raises(type(error)) as caught:
+        producer.publish_events(
+            {}, "github.owner.repo.push", confirm=True, raise_on_error=True
+        )
     assert caught.value is error
-    alert.assert_called_once()
+    increment_counter.assert_called_once_with(dci_kombu.METRIC_MESSAGES_FAILED)
     producer.close()
     producer._confirmed_connection.release.assert_called_once_with()
 

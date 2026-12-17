@@ -15,7 +15,14 @@ from dci import dci_config, dci_kombu
 
 
 @pytest.fixture
-def rabbitmq_events(monkeypatch):
+def increment_counter(monkeypatch):
+    counter = mock.Mock()
+    monkeypatch.setattr(dci_kombu.metrics, "increment_counter", counter)
+    return counter
+
+
+@pytest.fixture
+def rabbitmq_events(monkeypatch, increment_counter):
     url = os.environ.get("DCI_TEST_AMQP_URL")
     if not url:
         pytest.skip("Set DCI_TEST_AMQP_URL to run RabbitMQ integration tests")
@@ -63,12 +70,13 @@ def test_confirmed_events_reach_each_queue_and_revocation_keeps_pending_messages
         second.close()
 
 
-def test_confirmed_publication_to_missing_exchange_fails(rabbitmq_events):
+def test_confirmed_publication_to_missing_exchange_fails(
+    rabbitmq_events, increment_counter
+):
     producer = rabbitmq_events
     producer._events_exchange = kombu.Exchange(f"test.absent.{uuid4()}", type="topic")
-    with mock.patch.object(dci_kombu.notifications, "send_alert_mail") as alert:
-        with pytest.raises(producer._connection.channel_errors):
-            producer.publish_events(
-                {}, "github.owner.repo.push", confirm=True, raise_on_error=True
-            )
-    alert.assert_called_once()
+    with pytest.raises(producer._connection.channel_errors):
+        producer.publish_events(
+            {}, "github.owner.repo.push", confirm=True, raise_on_error=True
+        )
+    increment_counter.assert_called_once_with(dci_kombu.METRIC_MESSAGES_FAILED)

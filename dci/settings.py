@@ -81,6 +81,9 @@ STORE_S3_SIGNATURE_VERSION = os.getenv("AWS_SIGNATURE_VERSION", "s3v4")
 # AMQP Connection
 AMQP_BROKER_URL = os.getenv("AMQP_BROKER_URL", "amqp://guest:guest@rabbitmq:5672//")
 
+# StatsD metrics
+STATSD_HOST = os.getenv("STATSD_HOST", "statsd:9125")
+
 # Analytics
 ANALYTICS_URL = os.getenv("ANALYTICS_URL", "http://dci-analytics:2345")
 ANALYTICS_JWT_SECRET = os.getenv("ANALYTICS_JWT_SECRET", "")
@@ -134,10 +137,6 @@ DCI_REDIS_URL = os.getenv("DCI_REDIS_URL", "redis://localhost:6379/0")
 REMOTECI_INACTIVITY_DAYS = int(os.getenv("REMOTECI_INACTIVITY_DAYS", "90"))
 
 # Mailing configuration
-DCI_EMAIL_USE_TLS = (
-    os.getenv("DCI_EMAIL_USE_TLS", "True").strip().capitalize() == "True"
-)
 DCI_EMAIL_SERVER = os.getenv("DCI_EMAIL_SERVER", "smtp.corp.redhat.com")
 DCI_EMAIL_SERVER_PORT = int(os.getenv("DCI_EMAIL_SERVER_PORT", "587"))
 DCI_FROM_EMAIL = os.getenv("DCI_FROM_EMAIL", "no-reply@distributed-ci.io")
-DCI_ALERT_EMAIL = os.getenv("DCI_ALERT_EMAIL", "distributed-ci+alerts@redhat.com")

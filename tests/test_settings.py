@@ -6,6 +6,19 @@ import runpy
 from dci import settings as application_settings
 
 
+def test_statsd_host_defaults_to_statsd_endpoint(monkeypatch):
+    monkeypatch.delenv("STATSD_HOST", raising=False)
+    settings = runpy.run_path(application_settings.__file__)
+    assert settings["STATSD_HOST"] == "statsd:9125"
+
+
+def test_statsd_host_can_be_overridden_with_environment(monkeypatch):
+    endpoint = "metrics.example.org:8125"
+    monkeypatch.setenv("STATSD_HOST", endpoint)
+    settings = runpy.run_path(application_settings.__file__)
+    assert settings["STATSD_HOST"] == endpoint
+
+
 def test_authentication_tracking_requires_an_explicit_test_redis_url(monkeypatch):
     url = "redis://localhost:6379/0"
     monkeypatch.setenv("DCI_REDIS_URL", url)
