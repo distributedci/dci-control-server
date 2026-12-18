@@ -15,16 +15,19 @@
 # under the License.
 
 import json
-import kombu
+import logging
 from collections import deque
 from datetime import datetime, timezone
 from uuid import uuid4
-from dci import dci_config
-from dci.common import notifications
 
-import logging
+import kombu
+
+from dci import dci_config, metrics
 
 logger = logging.getLogger(__name__)
+
+METRIC_MESSAGES_SENT = "dcics.kombu.messages.sent"
+METRIC_MESSAGES_FAILED = "dcics.kombu.messages.failed"
 
 
 DCI_WORKERS_EXCHANGE = "dci.workers"
@@ -206,19 +209,17 @@ class KombuProducer:
                     "confirm_timeout": PUBLISH_CONFIRM_TIMEOUT,
                     "timeout": PUBLISH_CONFIRM_TIMEOUT,
                 }
-            return self._get_producer(confirm=confirm).publish(
+            result = self._get_producer(confirm=confirm).publish(
                 message,
                 exchange=exchange,
                 routing_key=routing_key,
                 headers={"routing_key": routing_key},
                 **options,
             )
-        except Exception as e:
-            _msg = self._error_mail(str(e))
-            notifications.send_alert_mail(
-                subject="RabbitMQ transport error",
-                message=_msg,
-            )
+            metrics.increment_counter(METRIC_MESSAGES_SENT)
+            return result
+        except Exception:
+            metrics.increment_counter(METRIC_MESSAGES_FAILED)
             logger.exception("error while trying to publish a message.")
             if raise_on_error:
                 raise
@@ -263,14 +264,3 @@ class KombuProducer:
 
     def publish_components_updated(self, message):
         self._publish_on_workers(message, RK_COMPONENTS_UPDATED)
-
-    def _error_mail(self, exc):
-
-        return f"""
-You are receiving this email because the DCI control server failed to send a message to RabbitMQ.
-
-Exception traceback:
-
-{exc}
-
-"""
