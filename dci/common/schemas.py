@@ -765,26 +765,57 @@ update_event_permission_schema = {
 }
 
 
-github_repository_id = {
-    **Properties.positive_integer,
-    "maximum": 2**63 - 1,
+github_name = {
+    **Properties.non_empty_string,
+    "maxLength": 255,
+    "pattern": r"^[^/\x00\ud800-\udfff]+$",
 }
+github_secret = {
+    **Properties.non_empty_string,
+    "pattern": r"^[^\x00\ud800-\udfff]+$",
+}
+
+
+def is_valid_github_name(value):
+    return DCIValidator(github_name).is_valid(value)
+
 
 create_github_repository_schema = {
     "type": "object",
     "properties": {
-        "repository_id": github_repository_id,
-        "secret": Properties.non_empty_string,
+        "name": github_name,
+        "organization_name": github_name,
+        "secret": github_secret,
         "state": Properties.enum(RESOURCE_STATES),
     },
-    "required": ["repository_id", "secret"],
+    "required": ["name", "organization_name", "secret"],
     "additionalProperties": False,
 }
 
 update_github_repository_schema = {
     "type": "object",
     "properties": {
-        "secret": Properties.non_empty_string,
+        "secret": github_secret,
+        "state": Properties.enum(RESOURCE_STATES),
+    },
+    "additionalProperties": False,
+}
+
+create_github_organization_schema = {
+    "type": "object",
+    "properties": {
+        "name": github_name,
+        "secret": github_secret,
+        "state": Properties.enum(RESOURCE_STATES),
+    },
+    "required": ["name", "secret"],
+    "additionalProperties": False,
+}
+
+update_github_organization_schema = {
+    "type": "object",
+    "properties": {
+        "secret": github_secret,
         "state": Properties.enum(RESOURCE_STATES),
     },
     "additionalProperties": False,

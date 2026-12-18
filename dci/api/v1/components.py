@@ -29,6 +29,7 @@ from dci.api.v1 import utils as v1_utils
 from dci.api.v2 import components as components_v2
 from dci import decorators
 from dci.common import exceptions as dci_exc
+from dci.common.messaging import is_valid_routing_key
 from dci.common.schemas import (
     check_json_is_valid,
     clean_json_with_schema,
@@ -75,14 +76,21 @@ def create_components(user):
     values["version"] = values.get("version") or component_info["version"]
     values["uid"] = values.get("uid") or component_info["uid"]
 
+    topic_name = flask.g.session.execute(
+        select(models2.Topic.name).where(models2.Topic.id == values["topic_id"])
+    ).scalar_one_or_none()
     c = base.create_resource_orm(models2.Component, values)
 
     flask.g.messaging.publish_components_created({"component_id": c["id"]})
 
-    flask.g.messaging.publish_events(
-        {"component": c},
-        f"topic.{c['topic_id']}.component.created",
-    )
+    routing_key = f"dci.topic.{topic_name}.component.created"
+    if is_valid_routing_key(routing_key):
+        flask.g.messaging.publish_events({"component": c}, routing_key)
+    else:
+        logger.warning(
+            "Skipping component.created event for topic %s: invalid routing key",
+            c["topic_id"],
+        )
 
     return flask.Response(
         json.dumps({"component": c}),

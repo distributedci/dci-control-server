@@ -60,7 +60,7 @@ def event_message():
 def request_session():
     session = mock.Mock()
     session.execute.return_value.scalars.return_value.all.return_value = [
-        "topic.*.component.created"
+        "dci.topic.#.component.created"
     ]
     return session
 
@@ -70,7 +70,7 @@ def session_factory(monkeypatch):
     factory = mock.MagicMock()
     session = factory.return_value.__enter__.return_value
     session.execute.return_value.scalars.return_value.all.return_value = [
-        "topic.*.component.created"
+        "dci.topic.#.component.created"
     ]
     monkeypatch.setattr(events, "sessionmaker", mock.Mock(return_value=factory))
     return factory
@@ -90,14 +90,14 @@ def test_messages_are_single_json_lines_without_mutating_payload(
         message["timestamp"] = timestamp
     original_message = message.copy()
     consumer = mock.Mock()
-    consumer.receive.return_value = (message, "topic.example.component.created")
+    consumer.receive.return_value = (message, "dci.topic.example.component.created")
     stream = events._events_stream(consumer, str(uuid4()), session_factory)
     try:
         chunks = [next(stream), next(stream)]
         assert len("".join(chunks).splitlines()) == 2
         assert all(chunk.endswith("\n") for chunk in chunks)
         assert json.loads(chunks[1]) == {
-            "event": "topic.example.component.created",
+            "event": "dci.topic.example.component.created",
             "timestamp": timestamp or "2026-11-29T12:00:00+00:00",
             "data": data,
         }
@@ -114,7 +114,7 @@ def test_heartbeats_continue_during_event_traffic(
     clock = [0]
     consumer = mock.Mock()
     monkeypatch.setattr(events, "monotonic", lambda: clock[0])
-    routing_key = f"topic.{event_message['component']['topic_id']}.component.created"
+    routing_key = "dci.topic.RHEL-8.0.component.created"
 
     def receive(timeout):
         clock[0] += 5
@@ -151,7 +151,9 @@ def test_heartbeats_continue_during_event_traffic(
             mock.call(timeout=5),
         ]
         session_factory.assert_called_once_with()
-        consumer.update_bindings.assert_called_once_with(["topic.*.component.created"])
+        consumer.update_bindings.assert_called_once_with(
+            ["dci.topic.#.component.created"]
+        )
         if delivered:
             # The receive at the deadline is retained until after the heartbeat.
             assert json.loads(next(stream))["event"] == routing_key
@@ -210,7 +212,7 @@ def test_unserializable_message_does_not_end_stream(
     event_message["component"]["data"] = invalid
     consumer = mock.Mock()
     consumer.receive.side_effect = [
-        (event_message, "topic.example.component.created"),
+        (event_message, "dci.topic.example.component.created"),
         OSError("stop"),
     ]
     stream = events._events_stream(consumer, str(uuid4()), session_factory)
@@ -232,7 +234,9 @@ def test_consumer_startup_errors_precede_stream(request_session, error):
             with pytest.raises(dci_exc.DCIException) as caught:
                 events.get_events.__wrapped__(identity)
             assert caught.value.status_code == 503
-            consumer.assert_called_once_with(identity.id, ["topic.*.component.created"])
+            consumer.assert_called_once_with(
+                identity.id, ["dci.topic.#.component.created"]
+            )
             consumer.return_value.receive.assert_not_called()
 
 
@@ -268,7 +272,7 @@ def test_other_identities_are_rejected_before_loading_permissions(
 
 
 @pytest.mark.parametrize(
-    "patterns", [["topic.#"], ["topic.*.job.*", "topic.example.#"]]
+    "patterns", [["dci.topic.#"], ["dci.topic.*.job.*", "dci.topic.example.#"]]
 )
 def test_messages_between_refreshes_do_not_access_database(
     request_session, patterns, session_factory, monkeypatch
@@ -280,7 +284,7 @@ def test_messages_between_refreshes_do_not_access_database(
     )
     consumer = mock.Mock()
     consumer.receive.side_effect = [
-        ({"generic": True}, "topic.example.job.created"),
+        ({"generic": True}, "dci.topic.example.job.created"),
         OSError("stop"),
     ]
     with flask.Flask(__name__).test_request_context():
@@ -297,7 +301,7 @@ def test_messages_between_refreshes_do_not_access_database(
         stream = iter(response.response)
         assert next(stream) == HEARTBEAT
         assert json.loads(next(stream)) == {
-            "event": "topic.example.job.created",
+            "event": "dci.topic.example.job.created",
             "timestamp": "2026-11-29T12:00:00+00:00",
             "data": {"generic": True},
         }
@@ -353,7 +357,7 @@ def test_same_remoteci_can_open_independent_streams(
     monkeypatch.setattr(events, "monotonic", lambda: 0)
     identity = Identity({"id": str(uuid4()), "is_remoteci": True})
     consumers = [mock.Mock(), mock.Mock()]
-    routing_key = f"topic.{event_message['component']['topic_id']}.component.created"
+    routing_key = "dci.topic.RHEL-8.0.component.created"
     for consumer in consumers:
         consumer.receive.return_value = (event_message, routing_key)
     app = flask.Flask(__name__)
@@ -367,8 +371,8 @@ def test_same_remoteci_can_open_independent_streams(
                     flask.g.session = request_session
                     responses.append(events.get_events.__wrapped__(identity))
             assert consumer_factory.call_args_list == [
-                mock.call(identity.id, ["topic.*.component.created"]),
-                mock.call(identity.id, ["topic.*.component.created"]),
+                mock.call(identity.id, ["dci.topic.#.component.created"]),
+                mock.call(identity.id, ["dci.topic.#.component.created"]),
             ]
             streams = [iter(response.response) for response in responses]
             for response, consumer, stream in zip(responses, consumers, streams):
@@ -413,7 +417,7 @@ def test_refresh_uses_fresh_sessions_outside_flask_context(
 ):
     clock = [0]
     monkeypatch.setattr(events, "monotonic", lambda: clock[0])
-    patterns = [["topic.one.#"], []]
+    patterns = [["dci.topic.one.#"], []]
     sessions = [Session(), Session()]
     for session, current_patterns in zip(sessions, patterns):
         session.execute = mock.Mock()
@@ -500,9 +504,9 @@ def test_refresh_failure_closes_stream(
 
 def test_historical_invalid_permissions_are_skipped(request_session, caplog):
     patterns = [
-        "topic.#",
+        "dci.topic.#",
         "é" * 127 + "x",
-        " topic.* ",
+        " dci.topic.* ",
         "x" * 256,
         "é" * 128,
         "",
@@ -528,7 +532,7 @@ def test_receive_crossing_deadline_retains_message_after_permission_revocation(
         []
     )
     consumer = mock.Mock()
-    key = "topic.one.component.created"
+    key = "dci.topic.one.component.created"
 
     def receive(timeout):
         clock[0] = 16

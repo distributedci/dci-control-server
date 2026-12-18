@@ -100,7 +100,7 @@ You can use the comparison functions `gt` (greater than), `ge` (greater or equal
 
 ```jsonl
 {"event":"heartbeat","timestamp":"2026-12-13T12:00:00+00:00","data":{}}
-{"event":"topic.<topic-id>.component.created","timestamp":"2026-12-13T12:00:01+00:00","data":{"component":{"id":"<component-id>","topic_id":"<topic-id>"}}}
+{"event":"dci.topic.RHEL-8.0.component.created","timestamp":"2026-12-13T12:00:01+00:00","data":{"component":{"id":"<component-id>","topic_id":"<topic-id>"}}}
 {"event":"github.distributedci.example.pull_request","timestamp":"2026-12-13T12:00:02+00:00","data":{"github":{"event":"pull_request","delivery_id":"<delivery-id>","payload":{"action":"opened"}}}}
 ```
 
@@ -109,6 +109,13 @@ the complete representation returned at creation; GitHub events contain the full
 webhook payload. Event names come from the RabbitMQ routing key. A heartbeat is
 sent immediately and every 15 seconds, including during continuous traffic.
 `Cache-Control: no-cache` and `X-Accel-Buffering: no` disable intermediary buffering.
+
+Component creations use `dci.topic.<topic-name>.component.created`. The topic
+name is read before creation and kept unchanged, including its case, dots and
+Unicode characters; the payload still contains the topic UUID as `topic_id`.
+Publication happens after the component commit. If the routing key exceeds
+255 UTF-8 bytes, the event is skipped with a warning while component creation
+and worker notifications continue normally.
 
 Use `curl -N` to disable curl's output buffering:
 
@@ -152,48 +159,201 @@ resources use neither ETag nor If-Match. Missing or archived resources return
 
 `event` must contain 1–255 UTF-8 bytes and is kept unchanged. RabbitMQ topic
 patterns use `*` for one dot-separated segment and `#` for zero or more segments.
-Examples: `topic.<topic-id>.component.*`, `topic.#`,
+Examples: `dci.topic.RHEL-8.0.component.*`, `dci.topic.#.component.created`,
 `github.distributedci.example.#`. Only active permissions authorize delivery.
 Granting a pattern authorizes all matching events; no additional component or
 topic permission check is performed by the stream.
 
+Dots within topic names are RabbitMQ separators. `dci.topic.*.component.created`
+only covers topic names without dots; `dci.topic.#.component.created` covers all
+topic names. Existing permissions using topic UUIDs or the old prefix must be
+updated manually. A topic rename changes the routing key for future creations,
+so name-specific permissions must also be updated. Permissions follow mutable,
+reusable names rather than topic UUIDs: if another topic takes the same name,
+existing permissions for that name authorize its matching events as well.
+Coordinate name-specific permission updates with topic renames and name reuse.
+Permission changes take effect within 15 seconds on open streams. The old routing
+key is no longer published, and no SQL migration is needed for this routing change.
+
 ### GitHub webhooks
 
 `POST /api/v1/github/webhooks` receives JSON without DCI authentication. Register
-the repository first, then configure GitHub with this URL, `application/json`, and
-the same secret. The endpoint requires `repository.id`,
-`repository.full_name` (`owner/repository`), and the `X-GitHub-Event`,
-`X-GitHub-Delivery`, `X-Hub-Signature-256` headers. The signature is HMAC SHA-256
-over the raw request body. Only active, registered repositories are accepted.
+the repository or organization first, then configure GitHub with this URL,
+`application/json`, and the same secret. Every delivery requires these headers:
+
+- `X-GitHub-Event`: event type.
+- `X-GitHub-Delivery`: delivery identifier.
+- `X-Hub-Signature-256`: HMAC SHA-256 signature over the raw request body.
+- `X-GitHub-Hook-Installation-Target-Type`: `repository` or `organization`.
+- `X-GitHub-Hook-Installation-Target-ID`: positive BIGINT GitHub identifier.
+
+The target type selects the registry. The target ID must match `repository.id`
+or `organization.id` in the payload, but GitHub numeric IDs are not stored in the
+registries. The active registration is found by `organization.login` for an
+organization, or by the owner and repository names from `repository.full_name`
+for a repository. Names must match the received case. Only that registration's
+secret is checked; there is no fallback between registries. An organization
+registration covers its webhooks for all its repositories, without registering
+those repositories individually. Repository webhooks remain supported, including
+personal repositories.
+
+For organization webhooks containing a repository, the owner in
+`repository.full_name` must exactly match `organization.login`, including case.
+Names use the same validation as registry identity fields. Invalid names or
+inconsistent metadata return `400` before looking up the registration or
+publishing an event.
+GitHub deliveries do not use ETags or If-Match.
 
 All current event types, including `ping`, are supported; event names contain
-lowercase letters, digits and underscores. Routing keys are
-`github.<owner>.<repository>.<event>` and must fit in 255 UTF-8 bytes. Names retain
-their received case and dots. Personal repository owners are handled identically
-to organizations. The GitHub action stays in the payload.
+lowercase letters, digits and underscores. With a repository, routing uses
+`repository.full_name` (`owner/repository`) and produces
+`github.<owner>.<repository>.<event>`, including for organization webhooks.
+Without a repository, organization events use `organization.login` and produce
+`github.<organization>.<event>`, for example `github.distributedci.ping`.
+Routing keys must fit in 255 UTF-8 bytes. Names retain their received case and
+dots. The GitHub action stays in the full payload. A stream permission such as
+`github.distributedci.#` covers that organization's repository and organization
+events; no permission is created automatically.
 
 Success returns `204` after RabbitMQ confirms publication, with a confirmation
 timeout of five seconds. SQL errors, broker errors, rejections and confirmation
-timeouts return `503`. Invalid signatures or unknown/inactive repositories return
-`401`, malformed metadata returns `400`, and non-JSON content returns `415`.
-Repeated deliveries are published again; their GitHub delivery ID is forwarded.
+timeouts return `503`. Invalid signatures or unknown/inactive/archived targets
+return `401`, malformed metadata or missing/invalid target headers return `400`,
+and non-JSON content returns `415`. Repeated deliveries are published again;
+their GitHub delivery ID is forwarded, with no deduplication or replay.
 
-Only admins and EPM can manage `/api/v1/github/webhooks/repositories`:
+Only admins and EPM can manage the two registries:
+
+| Registry | Base path | Identity fields | Resource / list envelopes |
+| --- | --- | --- | --- |
+| Repositories | `/api/v1/github/webhooks/repositories` | `organization_name`, `name` | `github_repository` / `github_repositories` |
+| Organizations | `/api/v1/github/webhooks/organizations` | `name` | `github_organization` / `github_organizations` |
+
+Both registries expose the same operations:
 
 | Method | Path suffix | Body / response |
 | --- | --- | --- |
-| POST | collection | Require positive BIGINT `repository_id`, nonempty `secret`; optional `state`; return `201` |
-| GET | collection | Return `github_repositories` and `_meta.count` |
-| GET | `/<id>` | Return `github_repository` |
-| PUT | `/<id>` | Accept only `secret` and `state`; return `github_repository` |
-| DELETE | `/<id>` | Archive the repository; return `204` |
+| POST | collection | Require identity fields and nonempty `secret`; optional `state`; return `201` and `ETag` |
+| GET | collection | Return the list envelope and `_meta.count` |
+| GET | `/<id>` | Return the resource envelope and `ETag` |
+| PUT | `/<id>` | Require `If-Match`; accept only `secret` and `state`; return the resource and new `ETag` |
+| DELETE | `/<id>` | Require `If-Match`; archive the resource; return `204` |
 
 The default state is `active`; `inactive` and `archived` are also supported.
-Non-archived repository IDs are unique (`409` on conflict). Missing or archived
-resources return `404`. Lists exclude archived rows and support pagination,
-sorting and public-field filters. Secrets never appear in responses and cannot
-be used in `sort`, `where`, or `query`. These resources use neither ETag nor
-If-Match. Registering a repository does not create event permissions.
+Organization `name` is unique among non-archived organizations. The pair
+`(organization_name, name)` is unique among non-archived repositories (`409` on
+constraint conflict). Repository `name` is the short repository name, and
+`organization_name` is its owner, including for personal repositories. Names
+contain 1–255 characters and remain unchanged, including case, dots and Unicode.
+Names cannot contain `/` or the NUL character. Secrets must be nonempty and
+cannot contain NUL; `/` is allowed in secrets. Names and secrets must be
+UTF-8 encodable: isolated Unicode surrogate code points are rejected, while
+valid Unicode, including accented text and emoji, remains accepted.
+Invalid values return `400` before any write, with a generic error that does
+not reveal submitted values.
+PUT only modifies `secret` and `state`; identity fields are immutable. Missing or
+archived resources return `404`. Lists exclude archived rows and support
+pagination, sorting and public-field filters. Secrets never appear in responses
+and cannot be used in `sort`, `where`, or `query`.
+Invalid filter conversions, including malformed UUIDs in `where` or `query`,
+return a generic `400` without repeating submitted values.
+
+Resource JSON includes `etag`, matching the `ETag` header on POST, individual GET
+and PUT. PUT and DELETE return `412` without `If-Match`, or `409` for a stale
+version. Changes to the secret or state, including archival, renew the ETag.
+Concurrent writes using the same ETag cannot both succeed. An empty PUT checks
+the supplied version and leaves the resource unchanged. The server manages ETags;
+clients cannot set them in JSON.
+
+After a GitHub repository rename or transfer, repository-target deliveries return
+`401` until a matching active registration exists under the new owner and short
+name. An organization rename similarly requires a registration under its new
+login. Identity fields cannot be changed with PUT. To recover:
+
+1. POST a replacement registration for each changed identity with
+   `"state": "inactive"`, using the secret currently configured on the
+   corresponding GitHub webhook.
+2. Install permissions for the new event names. Open streams refresh every
+   15 seconds; confirm that the new bindings are present in RabbitMQ, or
+   reconnect the affected clients after saving the permissions so their queues
+   load the new bindings at opening.
+3. Once the affected streams have the new bindings, activate the replacement
+   with PUT `{"state":"active"}` and `If-Match` using its current ETag.
+4. GET each old registration to obtain its current ETag, then DELETE it with
+   `If-Match` to archive it.
+5. Manually redeliver failed webhook deliveries from GitHub.
+
+Do not activate a replacement before the streams are ready: a webhook can
+receive `204` after broker confirmation even when no stream is bound to its key.
+
+For a repository rename within an organization covered by an organization
+webhook, keep the organization registration. If that registration stays active,
+install and confirm the new repository-specific bindings before performing the
+rename. An organization rename requires updating its registration and any
+repository registrations using that owner name. Names are not synchronized
+automatically, and the API provides neither automatic replay nor deduplication
+of redeliveries.
+
+For example, using an admin or EPM account, register an organization and read the
+resource UUID and ETag from the response (`-i` includes HTTP headers):
+
+```sh
+curl -i --user "${DCI_LOGIN}:${DCI_PASSWORD}" \
+  -H 'Content-Type: application/json' \
+  --data '{"name":"distributedci","secret":"caller-provided-secret"}' \
+  "${DCI_CS_URL}/api/v1/github/webhooks/organizations"
+```
+
+For a repository, POST
+`{"organization_name":"distributedci","name":"example","secret":"caller-provided-secret"}`
+to `/api/v1/github/webhooks/repositories` instead. The following examples work for
+either registry by changing `GITHUB_REGISTRY`:
+
+```sh
+GITHUB_REGISTRY=organizations
+GITHUB_REGISTRATION_ID='<resource UUID from POST>'
+GITHUB_ETAG='<etag from POST or GET>'
+
+curl -i --user "${DCI_LOGIN}:${DCI_PASSWORD}" \
+  "${DCI_CS_URL}/api/v1/github/webhooks/${GITHUB_REGISTRY}/${GITHUB_REGISTRATION_ID}"
+
+curl -i -X PUT --user "${DCI_LOGIN}:${DCI_PASSWORD}" \
+  -H 'Content-Type: application/json' -H "If-Match: ${GITHUB_ETAG}" \
+  --data '{"secret":"rotated-secret"}' \
+  "${DCI_CS_URL}/api/v1/github/webhooks/${GITHUB_REGISTRY}/${GITHUB_REGISTRATION_ID}"
+
+# Use the renewed ETag returned by PUT for the next write.
+GITHUB_ETAG='<new etag from PUT>'
+curl -i -X DELETE --user "${DCI_LOGIN}:${DCI_PASSWORD}" \
+  -H "If-Match: ${GITHUB_ETAG}" \
+  "${DCI_CS_URL}/api/v1/github/webhooks/${GITHUB_REGISTRY}/${GITHUB_REGISTRATION_ID}"
+```
+
+Before upgrading, pause traffic to the legacy GitHub registry endpoints,
+including registry writes, and pause webhook deliveries. Only then verify that
+`github_repositories` is physically empty, including archived rows. Keep legacy
+traffic paused throughout the migration and until the updated API is serving
+the GitHub endpoints, so the old API cannot write or query the changed schema.
+
+Apply migration `c4e8f1a29d60` before deploying this API. It creates the organization
+registry and replaces repository numeric IDs with `organization_name`, `name`
+and an ETag. The repository registry must be empty for this migration, as confirmed
+for this rollout; there is no automatic conversion from GitHub IDs to names.
+New UUIDs use `utils.gen_uuid()` and new ETags use `utils.gen_etag()`.
+Update repository POST clients to send the names, PUT/DELETE clients to send
+If-Match, and webhook senders or proxies to preserve the two target headers.
+The downgrade also requires an empty repository registry, restores its numeric
+ID column and removes the organization registry and repository ETag column.
+Both directions refuse populated repository registries before changing their data.
+
+Before a downgrade, stop registry writes and webhook deliveries and take secure
+backups of both registries, including secrets and archived rows. The emptiness
+check includes archived repositories: DELETE through the API only archives
+entries and does not satisfy this requirement. Even with an empty repository
+registry, the downgrade drops the organization table and all its registrations
+and secrets. Arrange any physical repository cleanup and later restoration as
+explicit operator actions, or restore a database backup compatible with the
+older API. Neither direction automatically converts repository identities.
 
 ### Vulnerability scans
 
